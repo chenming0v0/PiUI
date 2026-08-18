@@ -14,6 +14,7 @@ import { getGitDiff, getGitFileDiff, getGitInfo, getGitStatus } from "./git.ts"
 import type { WorkspaceStore, WorkspaceRecord } from "./workspace-store.ts"
 import type { WorkspaceWatcher } from "./workspace-watcher.ts"
 import type { TerminalManager } from "./terminal-manager.ts"
+import { readSubagentArtifact } from "./subagent-artifacts.ts"
 
 type HostCommandHandler = (ctx: HostCommandContext, params: JsonObject) => JsonValue | undefined | Promise<JsonValue | undefined>
 
@@ -88,6 +89,15 @@ function optLimit(params: JsonObject, key: string, fallback: number, maximum: nu
   if (value === undefined || value === null) return fallback
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > maximum) {
     throw Object.assign(new Error(`params.${key} must be an integer from 1 to ${maximum}`), { code: "INVALID_REQUEST" })
+  }
+  return value
+}
+
+function optNonNegativeInteger(params: JsonObject, key: string): number | undefined {
+  const value = params[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw Object.assign(new Error(`params.${key} must be a non-negative integer`), { code: "INVALID_REQUEST" })
   }
   return value
 }
@@ -214,6 +224,17 @@ const HOST_COMMAND_HANDLERS: Record<string, HostCommandHandler> = {
     cursor: optString(params, "cursor"),
   }) as Promise<JsonValue>,
   "files.read": (ctx, params) => readFileContent(workspace(ctx, params), reqString(params, "path")) as Promise<JsonValue>,
+  "subagents.readArtifact": (ctx, params) => {
+    const workspacePath = optString(params, "workspacePath")
+    const workspaceRoot = workspacePath
+      ? workspace(ctx, { workspacePath } as JsonObject).canonicalRoot
+      : undefined
+    return readSubagentArtifact(reqString(params, "path"), {
+      workspaceRoot,
+      offset: optNonNegativeInteger(params, "offset"),
+      maxBytes: optNonNegativeInteger(params, "maxBytes"),
+    }) as Promise<JsonValue>
+  },
   "files.write": (ctx, params) => writeFileContent(workspace(ctx, params), reqString(params, "path"), reqStringAllowEmpty(params, "content"), {
     ifMatch: optString(params, "ifMatch"),
     encoding: fileEncoding(params) ?? "utf-8",

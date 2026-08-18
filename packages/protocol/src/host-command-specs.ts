@@ -47,6 +47,8 @@ const TERMINAL_SIZE = {
   cols: { type: "integer", minimum: 1, maximum: 500 },
 }
 const FILE_ENCODING: JsonObject = { enum: ["utf-8", "base64"] }
+const SUBAGENT_ARTIFACT_OFFSET: JsonObject = { type: "integer", minimum: 0 }
+const SUBAGENT_ARTIFACT_PAGE_BYTES: JsonObject = { type: "integer", minimum: 1, maximum: 2 * 1024 * 1024 }
 
 export const HOST_COMMAND_SPECS = [
   {
@@ -143,6 +145,13 @@ export const HOST_COMMAND_SPECS = [
     domain: "files",
     description: "Read a text or small binary workspace file",
     paramsSchema: objectSchema({ ...WORKSPACE_PATH, ...RELATIVE_PATH }, ["workspacePath", "path"]),
+    idempotent: true,
+  },
+  {
+    name: "subagents.readArtifact",
+    domain: "subagents",
+    description: "Read a bounded page from a trusted Pi subagent artifact",
+    paramsSchema: objectSchema({ path: STRING, workspacePath: STRING, offset: SUBAGENT_ARTIFACT_OFFSET, maxBytes: SUBAGENT_ARTIFACT_PAGE_BYTES }, ["path"]),
     idempotent: true,
   },
   {
@@ -243,6 +252,7 @@ export type HostCommandParams = {
   "workspaces.watch": { workspacePath: string }
   "files.list": { workspacePath: string; path?: string; limit?: number; cursor?: string }
   "files.read": { workspacePath: string; path: string }
+  "subagents.readArtifact": { path: string; workspacePath?: string; offset?: number; maxBytes?: number }
   "files.write": { workspacePath: string; path: string; content: string; encoding?: "utf-8" | "base64"; ifMatch?: string }
   "files.create": { workspacePath: string } & FileCreateRequest
   "files.move": { workspacePath: string } & FileMoveRequest

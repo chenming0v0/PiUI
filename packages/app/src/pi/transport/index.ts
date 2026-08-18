@@ -86,6 +86,16 @@ export type PiSessionCreateResult = {
   cwd: string
 }
 
+export type SubagentArtifactReadResult = {
+  path: string
+  content: string
+  offset: number
+  nextOffset: number
+  size: number
+  complete: boolean
+  mtimeMs: number
+}
+
 // Transport layer - raw API calls
 export async function fetchHostHealth(signal?: AbortSignal): Promise<HealthResponse> {
   return readJson<HealthResponse>(`${getApiBase()}/api/v1/host/health`, { signal })
@@ -181,6 +191,14 @@ export function listHostFiles(
 
 export function readHostFile(workspacePath: string, path: string, signal?: AbortSignal): Promise<FileReadResponse> {
   return postHostCommand('files.read', { workspacePath, path }, signal)
+}
+
+export function readSubagentArtifact(
+  path: string,
+  options: { workspacePath?: string; offset?: number; maxBytes?: number } = {},
+  signal?: AbortSignal,
+): Promise<SubagentArtifactReadResult> {
+  return postHostCommand('subagents.readArtifact', { path, ...options }, signal)
 }
 
 export function writeHostFile(
