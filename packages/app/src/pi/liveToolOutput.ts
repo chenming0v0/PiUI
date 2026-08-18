@@ -9,6 +9,7 @@ import { useSyncExternalStore } from 'react'
 interface LiveToolOutputEntry {
   sessionId: string
   text: string
+  result?: unknown
 }
 
 const outputs = new Map<string, LiveToolOutputEntry>()
@@ -32,17 +33,17 @@ export function extractToolExecutionText(partialResult: { content?: unknown } | 
 }
 
 export const liveToolOutputStore = {
-  set(toolCallId: string, sessionId: string, text: string): void {
+  set(toolCallId: string, sessionId: string, text: string, result?: unknown): void {
     const previous = outputs.get(toolCallId)
-    if (previous && previous.text === text) return
-    outputs.set(toolCallId, { sessionId, text })
+    if (previous && previous.text === text && previous.result === result) return
+    outputs.set(toolCallId, { sessionId, text, result })
     notify()
   },
   /** 追加增量输出（用户 `!cmd` 的 bash_execution_update.delta 是 chunk） */
   append(toolCallId: string, sessionId: string, delta: string): void {
     if (!delta) return
     const previous = outputs.get(toolCallId)
-    outputs.set(toolCallId, { sessionId, text: (previous?.text ?? '') + delta })
+    outputs.set(toolCallId, { sessionId, text: (previous?.text ?? '') + delta, result: previous?.result })
     notify()
   },
   delete(toolCallId: string): void {
@@ -62,6 +63,9 @@ export const liveToolOutputStore = {
   get(toolCallId: string): string | undefined {
     return outputs.get(toolCallId)?.text
   },
+  getResult(toolCallId: string): unknown {
+    return outputs.get(toolCallId)?.result
+  },
   subscribe(listener: () => void): () => void {
     listeners.add(listener)
     return () => listeners.delete(listener)
@@ -77,5 +81,13 @@ export function useLiveToolOutput(toolCallId: string | undefined): string | unde
   return useSyncExternalStore(
     liveToolOutputStore.subscribe,
     () => (toolCallId ? liveToolOutputStore.get(toolCallId) : undefined),
+  )
+}
+
+/** Subscribe to the raw Pi partialResult for renderers that need structured progress details. */
+export function useLiveToolResult(toolCallId: string | undefined): unknown {
+  return useSyncExternalStore(
+    liveToolOutputStore.subscribe,
+    () => (toolCallId ? liveToolOutputStore.getResult(toolCallId) : undefined),
   )
 }

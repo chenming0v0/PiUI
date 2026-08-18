@@ -33,6 +33,19 @@ describe('liveToolOutputStore', () => {
     expect(liveToolOutputStore.get('call-1')).toBe('step 1\nstep 2')
   })
 
+  it('retains structured partial results for specialized live renderers', () => {
+    const partialResult = {
+      content: [{ type: 'text', text: 'working' }],
+      details: { runId: 'run-1', progress: [{ status: 'running' }] },
+    }
+    liveToolOutputStore.set('call-1', 'session-1', 'working', partialResult)
+
+    expect(liveToolOutputStore.getResult('call-1')).toBe(partialResult)
+    liveToolOutputStore.set('call-1', 'session-1', 'still working', { ...partialResult, details: { runId: 'run-1' } })
+    expect(liveToolOutputStore.get('call-1')).toBe('still working')
+    expect(liveToolOutputStore.getResult('call-1')).toMatchObject({ details: { runId: 'run-1' } })
+  })
+
   it('clears all outputs of a session without touching others', () => {
     liveToolOutputStore.set('call-a', 'session-1', 'a')
     liveToolOutputStore.set('call-b', 'session-2', 'b')

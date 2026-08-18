@@ -509,8 +509,9 @@ class PiEventStream {
         break
       case 'tool_execution_update': {
         if ('toolCallId' in event && typeof event.toolCallId === 'string') {
-          const text = extractToolExecutionText('partialResult' in event ? event.partialResult : undefined)
-          if (text) liveToolOutputStore.set(event.toolCallId, sessionId, text)
+          const partialResult = 'partialResult' in event ? event.partialResult : undefined
+          const text = extractToolExecutionText(partialResult)
+          if (text || partialResult !== undefined) liveToolOutputStore.set(event.toolCallId, sessionId, text, partialResult)
         }
         this.scheduleStateRefresh(sessionId)
         break
