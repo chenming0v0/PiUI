@@ -2,8 +2,9 @@ import type { ReactNode } from 'react'
 import type { ToolResultMessage } from '@earendil-works/pi-ai'
 import i18n from '../../../i18n'
 import type { PiToolExecution } from '../../../pi/domain/index.js'
+import { isSubagentToolName } from '../../../pi/subagents/normalize'
 import type { ToolConfig, ToolRegistry, ExtractedToolData, DiagnosticInfo } from './types'
-import { BashRenderer, QuestionRenderer } from './renderers'
+import { BashRenderer, QuestionRenderer, TaskRenderer } from './renderers'
 import {
   FileReadIcon,
   FileWriteIcon,
@@ -368,10 +369,11 @@ export const toolRegistry: ToolRegistry = [
     icon: <ChecklistIcon />,
   },
 
-  // Task (子 agent)
+  // Task / 会话子代理
   {
-    match: exact('task'),
+    match: isSubagentToolName,
     icon: <TaskIcon />,
+    renderer: TaskRenderer,
   },
 
   // Read file

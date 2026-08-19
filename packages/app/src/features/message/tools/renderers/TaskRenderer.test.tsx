@@ -1,11 +1,30 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionNavigationContext } from '../../../../contexts/SessionNavigationContext'
-import { TaskHeader } from './TaskRenderer'
+import { FullscreenProvider } from '../../../../contexts'
+import { subagentStore } from '../../../../pi/subagents/store'
+import type { PiToolExecution } from '../../../../pi/domain/index.js'
+import { SubagentTranscriptView, TaskHeader, TaskRenderer } from './TaskRenderer'
+import type { SubagentTranscript } from '../../../../pi/subagents/transcript'
+
+const subagentHooks = vi.hoisted(() => ({
+  useSubagentRun: vi.fn(),
+  useSelectedSubagentChildId: vi.fn(() => null),
+  useSubagentTranscript: vi.fn(),
+}))
+
+vi.mock('../../../../pi/subagents/useSubagentRun', () => subagentHooks)
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }))
+
+beforeEach(() => {
+  subagentStore.clearAll()
+  subagentHooks.useSubagentRun.mockReset()
+  subagentHooks.useSelectedSubagentChildId.mockReturnValue(null)
+  subagentHooks.useSubagentTranscript.mockReset()
+})
 
 function renderHeader(options: { sessionId?: string } = { sessionId: 'child-session' }) {
   const sessionId = options.sessionId
@@ -66,5 +85,230 @@ describe('TaskHeader', () => {
     expect(screen.queryByRole('button', { name: 'task.openSession' })).not.toBeInTheDocument()
     expect(screen.getByText('explore').tagName).toBe('SPAN')
     expect(onToggle).not.toHaveBeenCalled()
+  })
+})
+
+describe('SubagentTranscriptView', () => {
+  it('uses the OpenCodeUI message bubbles and compact tool badges', () => {
+    const transcript: SubagentTranscript = {
+      source: 'artifact',
+      warnings: [],
+      records: [
+        { kind: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Inspect this' }] } },
+        { kind: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'I will inspect it' }] } },
+        { kind: 'tool_start', toolName: 'read', argsPayload: '{"path":"README.md"}' },
+      ],
+    }
+
+    render(<SubagentTranscriptView transcript={transcript} stateKey="child-opencode" />)
+
+    expect(screen.getByText('Inspect this')).toHaveClass('bg-bg-300')
+    expect(screen.getByText('I will inspect it')).toHaveClass('text-text-200')
+    expect(screen.getByText('Read')).toHaveClass('rounded-xs')
+  })
+
+  it('shows child messages, thinking, tool arguments, results, errors and truncation', () => {
+    const transcript: SubagentTranscript = {
+      source: 'artifact',
+      warnings: [],
+      records: [
+        {
+          kind: 'message',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'Inspect first' },
+              { type: 'text', text: 'Working now' },
+            ],
+          },
+        },
+        { kind: 'tool_start', toolCallId: 'tool-1', toolName: 'read', argsPayload: '{"path":"src/app.ts"}' },
+        {
+          kind: 'message',
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tool-1',
+            toolName: 'read',
+            isError: true,
+            content: [{ type: 'text', text: 'file body' }],
+          },
+        },
+        { kind: 'stderr', text: 'warning text' },
+        { kind: 'truncated', message: 'Transcript truncated' },
+      ],
+    }
+
+    render(<SubagentTranscriptView transcript={transcript} stateKey="child-1" full />)
+
+    expect(screen.getByText('Inspect first')).toBeInTheDocument()
+    expect(screen.getByText('Working now')).toBeInTheDocument()
+    expect(screen.getByText('{"path":"src/app.ts"}')).toBeInTheDocument()
+    expect(screen.getByText('file body')).toBeInTheDocument()
+    expect(screen.getByText('warning text')).toBeInTheDocument()
+    expect(screen.getByText('Transcript truncated')).toBeInTheDocument()
+  })
+})
+
+describe('TaskRenderer pi-subagents layout', () => {
+  it('opens the virtual child from the task jump button', () => {
+    subagentHooks.useSubagentRun.mockReturnValue({
+      error: null,
+      run: {
+        id: 'agent-open',
+        toolCallId: 'call-open',
+        parentSessionId: 'parent-session',
+        toolName: 'agent',
+        title: 'Inspect the renderer',
+        mode: 'single',
+        status: 'completed',
+        management: false,
+        background: false,
+        children: [
+          {
+            id: 'agent-open:0',
+            runId: 'agent-open',
+            toolCallId: 'call-open',
+            parentSessionId: 'parent-session',
+            agent: 'explore',
+            title: 'Inspect the renderer',
+            status: 'completed',
+            index: 0,
+          },
+        ],
+      },
+    })
+    subagentHooks.useSubagentTranscript.mockReturnValue(undefined)
+    const execution: PiToolExecution = {
+      call: {
+        type: 'toolCall',
+        id: 'call-open',
+        name: 'Agent',
+        arguments: {
+          description: 'Inspect the renderer',
+          prompt: 'Read the implementation.',
+          subagent_type: 'explore',
+        },
+      },
+      result: {
+        role: 'toolResult',
+        toolCallId: 'call-open',
+        toolName: 'Agent',
+        content: [{ type: 'text', text: 'Done' }],
+        isError: false,
+        timestamp: 1,
+      },
+    }
+
+    render(
+      <FullscreenProvider>
+        <SessionNavigationContext.Provider
+          value={{ navigateToSession: vi.fn(), currentSessionId: 'parent-session', currentDirectory: 'C:\\repo' }}
+        >
+          <TaskRenderer execution={execution} partKey="agent-call-open" data={{}} />
+        </SessionNavigationContext.Provider>
+      </FullscreenProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'task.openSession' }))
+
+    expect(subagentStore.getOpenedChildId()).toBe('agent-open:0')
+  })
+
+  it('matches the OpenCodeUI task structure without a duplicate agent header', () => {
+    const transcript: SubagentTranscript = {
+      source: 'artifact',
+      warnings: [],
+      records: [
+        {
+          kind: 'message',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'Inspect the source first' },
+              { type: 'text', text: 'Inspecting now' },
+            ],
+          },
+        },
+        { kind: 'tool_start', toolCallId: 'tool-1', toolName: 'read', argsPayload: '{"path":"src/app.ts"}' },
+        {
+          kind: 'message',
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tool-1',
+            toolName: 'read',
+            content: [{ type: 'text', text: 'file body' }],
+          },
+        },
+      ],
+    }
+    subagentHooks.useSubagentRun.mockReturnValue({
+      error: null,
+      run: {
+        id: 'agent-1',
+        toolCallId: 'call-1',
+        parentSessionId: 'parent-session',
+        toolName: 'agent',
+        title: 'Inspect the renderer',
+        mode: 'single',
+        status: 'running',
+        management: false,
+        background: true,
+        children: [
+          {
+            id: 'agent-1:0',
+            runId: 'agent-1',
+            toolCallId: 'call-1',
+            parentSessionId: 'parent-session',
+            agent: 'explore',
+            title: 'Inspect the renderer',
+            status: 'running',
+            index: 0,
+            transcriptPath: 'C:\\runs\\agent-1.output',
+            output: 'Final output',
+          },
+        ],
+      },
+    })
+    subagentHooks.useSubagentTranscript.mockReturnValue({
+      path: 'C:\\runs\\agent-1.output',
+      size: 100,
+      mtimeMs: 1,
+      transcript,
+    })
+    const execution: PiToolExecution = {
+      call: {
+        type: 'toolCall',
+        id: 'call-1',
+        name: 'Agent',
+        arguments: {
+          description: 'Inspect the renderer',
+          prompt: 'Read the implementation and report the workflow.',
+          subagent_type: 'explore',
+          run_in_background: true,
+        },
+      },
+    }
+
+    const { container } = render(
+      <FullscreenProvider>
+        <SessionNavigationContext.Provider
+          value={{ navigateToSession: vi.fn(), currentSessionId: 'parent-session', currentDirectory: 'C:\\repo' }}
+        >
+          <TaskRenderer execution={execution} partKey="agent-call-1" data={{}} />
+        </SessionNavigationContext.Provider>
+      </FullscreenProvider>,
+    )
+
+    expect(screen.getAllByText('explore')).toHaveLength(1)
+    expect(screen.queryByText('single')).not.toBeInTheDocument()
+    expect(screen.getByText('Read the implementation and report the workflow.')).toBeInTheDocument()
+    expect(screen.getByText('Inspecting now')).toBeInTheDocument()
+    expect(screen.getByText('Read')).toHaveClass('rounded-xs')
+    expect(screen.queryByText('Inspect the source first')).not.toBeInTheDocument()
+    expect(screen.queryByText('{"path":"src/app.ts"}')).not.toBeInTheDocument()
+    expect(screen.queryByText('file body')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-transcript-key="agent-call-1:agent-1:0"]')).toBeInTheDocument()
+    expect(screen.getByText('task.result')).toBeInTheDocument()
+    expect(screen.queryByText('Final output')).not.toBeInTheDocument()
   })
 })

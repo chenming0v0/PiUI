@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { diffLines } from 'diff'
+import { ContentBlock } from '../../../components/ContentBlock'
 import { ChevronDownIcon, ChevronRightIcon } from '../../../components/Icons'
 import type { PiToolExecution } from '../../../pi/domain/index.js'
 import { useCompositorExpand, useDisclosureScrollLock } from '../../../hooks'
@@ -9,6 +10,7 @@ import { serverStore } from '../../../store/serverStore'
 import { useTheme } from '../../../hooks/useTheme'
 import { formatToolName, formatDuration } from '../../../utils/formatUtils'
 import { useUiDisclosureState } from '../../../utils/uiDisclosureState'
+import { isSubagentToolName } from '../../../pi/subagents/normalize'
 import {
   getToolIcon,
   extractToolData,
@@ -43,6 +45,8 @@ interface ToolPartViewProps {
   /** 初始即展开（用户发起的 bash 等：发命令就是为了看输出）。仅影响初始
    *  状态；用户手动折叠后保持折叠（respectUser）。 */
   defaultExpanded?: boolean
+  /** Virtual child sessions render complete tool arguments and output blocks. */
+  showCompleteToolDetails?: boolean
 }
 
 export const ToolPartView = memo(function ToolPartView({
@@ -55,10 +59,12 @@ export const ToolPartView = memo(function ToolPartView({
   isStreaming = false,
   startedAt,
   defaultExpanded = false,
+  showCompleteToolDetails = false,
 }: ToolPartViewProps) {
   const { t } = useTranslation('message')
   const { call, result } = execution
   const toolName = call.name
+  const displayToolName = isSubagentToolName(toolName) ? 'Task' : formatToolName(toolName)
   const status = result ? (result.isError ? 'error' : 'completed') : 'pending'
   // title 显示工具调用实质（命令/路径/模式），而不是重复工具名——
   // pi SDK 的工具调用事件只有 toolName + args，没有工具描述字段；
@@ -87,7 +93,9 @@ export const ToolPartView = memo(function ToolPartView({
   const { contentRef: expandContentRef, layoutOpen, keepMounted, panelClassName } =
     useCompositorExpand(effectiveExpanded)
   // 展开即挂 body：默认展开的工具 header/body 同帧，不再先 header 后 body
-  const shouldRenderBody = useMessageExpandRender(keepMounted)
+  // 会话子代理需要在收起的历史卡片上继续注册运行状态，侧栏才能发现并重新打开它。
+  const keepsSubagentRendererMounted = toolName.trim().toLowerCase() !== 'task' && isSubagentToolName(toolName)
+  const shouldRenderBody = useMessageExpandRender(keepMounted) || keepsSubagentRendererMounted
   const toggleExpanded = useCallback(() => {
     withScrollLock(() => setExpanded(!expanded))
   }, [expanded, setExpanded, withScrollLock])
@@ -148,7 +156,13 @@ export const ToolPartView = memo(function ToolPartView({
 
   const bodyContent = (
     <>
-      <ToolBody execution={execution} partKey={partKey} data={toolData} onFullscreenChange={handleFullscreenChange} />
+      <ToolBody
+        execution={execution}
+        partKey={partKey}
+        data={toolData}
+        onFullscreenChange={handleFullscreenChange}
+        showCompleteToolDetails={showCompleteToolDetails}
+      />
     </>
   )
 
@@ -187,7 +201,7 @@ export const ToolPartView = memo(function ToolPartView({
                     : 'text-text-200 group-hover/header:text-text-100'
               }`}
             >
-              {formatToolName(toolName)}
+              {displayToolName}
             </span>
 
             {title && (
@@ -251,7 +265,7 @@ export const ToolPartView = memo(function ToolPartView({
                       : 'text-text-200 group-hover/header:text-text-100'
                 }`}
               >
-                {formatToolName(toolName)}
+                {displayToolName}
               </span>
               {title && (
                 <span
@@ -334,7 +348,7 @@ export const ToolPartView = memo(function ToolPartView({
                     : 'text-text-200 group-hover/header:text-text-100'
               }`}
             >
-              {formatToolName(toolName)}
+              {displayToolName}
             </span>
 
             {title && (
@@ -392,7 +406,7 @@ export const ToolPartView = memo(function ToolPartView({
 const READABLE_TOOL_PATTERNS = /bash|\bsh\b|cmd|terminal|shell|write|save|edit|replace|patch|todo|question|ask/i
 
 function isReadableTool(toolName: string): boolean {
-  return READABLE_TOOL_PATTERNS.test(toolName.toLowerCase())
+  return isSubagentToolName(toolName) || READABLE_TOOL_PATTERNS.test(toolName.toLowerCase())
 }
 
 /** 从 diff 数据计算 diffStats（当 metadata 没给 diffStats 时用） */
@@ -445,31 +459,93 @@ const ToolBody = memo(function ToolBody({
   partKey,
   data,
   onFullscreenChange,
+  showCompleteToolDetails = false,
 }: {
   execution: PiToolExecution
   partKey: string
   data: ReturnType<typeof extractToolData>
   onFullscreenChange?: (isFullscreen: boolean) => void
+  showCompleteToolDetails?: boolean
 }) {
+  const { t } = useTranslation('message')
   const tool = execution.call.name
   const lowerTool = tool.toLowerCase()
+  const config = getToolConfig(tool)
+  const completeInput = showCompleteToolDetails ? serializeToolArguments(execution.call.arguments) : undefined
+  let renderer: ReactNode
+  let usesDefaultRenderer = false
 
   if (lowerTool === 'task') {
-    return <TaskRenderer execution={execution} partKey={partKey} data={data} onFullscreenChange={onFullscreenChange} />
-  }
-
-  if (lowerTool.includes('todo') && hasTodos(execution)) {
-    return <TodoRenderer execution={execution} partKey={partKey} data={data} onFullscreenChange={onFullscreenChange} />
-  }
-
-  const config = getToolConfig(tool)
-  if (config?.renderer) {
+    renderer = (
+      <TaskRenderer
+        execution={execution}
+        partKey={partKey}
+        data={data}
+        onFullscreenChange={onFullscreenChange}
+        showCompleteToolDetails={showCompleteToolDetails}
+      />
+    )
+  } else if (lowerTool.includes('todo') && hasTodos(execution)) {
+    renderer = (
+      <TodoRenderer
+        execution={execution}
+        partKey={partKey}
+        data={data}
+        onFullscreenChange={onFullscreenChange}
+        showCompleteToolDetails={showCompleteToolDetails}
+      />
+    )
+  } else if (config?.renderer) {
     const CustomRenderer = config.renderer
-    return <CustomRenderer execution={execution} partKey={partKey} data={data} onFullscreenChange={onFullscreenChange} />
+    renderer = (
+      <CustomRenderer
+        execution={execution}
+        partKey={partKey}
+        data={data}
+        onFullscreenChange={onFullscreenChange}
+        showCompleteToolDetails={showCompleteToolDetails}
+      />
+    )
+  } else {
+    usesDefaultRenderer = true
+    renderer = (
+      <DefaultRenderer
+        execution={execution}
+        partKey={partKey}
+        data={data}
+        onFullscreenChange={onFullscreenChange}
+        showCompleteToolDetails={showCompleteToolDetails}
+      />
+    )
   }
 
-  return <DefaultRenderer execution={execution} partKey={partKey} data={data} onFullscreenChange={onFullscreenChange} />
+  if (!completeInput || usesDefaultRenderer) return renderer
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <ContentBlock
+        stateKey={`message:${partKey}:complete-input`}
+        label={t('defaultRenderer.input')}
+        content={completeInput}
+        language="json"
+        defaultCollapsed={false}
+        onFullscreenChange={onFullscreenChange}
+        fullscreenId={`tool:${partKey}:complete-input`}
+      />
+      {renderer}
+    </div>
+  )
 })
+
+function serializeToolArguments(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  try {
+    const serialized = JSON.stringify(value, null, 2)
+    return serialized && serialized !== '{}' ? serialized : undefined
+  } catch {
+    return String(value)
+  }
+}
 
 /**
  * 从工具调用参数提取有信息量的 title（header 副标题）。
@@ -482,6 +558,9 @@ function extractToolTitle(toolName: string, execution: PiToolExecution): string 
   const input = execution.call.arguments
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
   const args = input as Record<string, unknown>
+  if (isSubagentToolName(toolName)) {
+    return firstString(args.description, args.task, args.prompt)
+  }
   switch (toolName) {
     case 'bash':
       return typeof args.command === 'string' && args.command ? args.command : undefined
@@ -499,6 +578,10 @@ function extractToolTitle(toolName: string, execution: PiToolExecution): string 
     default:
       return typeof args.description === 'string' ? args.description : undefined
   }
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  return values.find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim()
 }
 
 // ============================================

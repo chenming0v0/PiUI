@@ -14,11 +14,18 @@ import { AuthenticatedImage } from '../../../attachment'
 // 通用的 Input/Output 渲染逻辑
 // ============================================
 
-export function DefaultRenderer({ execution, partKey, data, onFullscreenChange }: ToolRendererProps) {
+export function DefaultRenderer({
+  execution,
+  partKey,
+  data,
+  onFullscreenChange,
+  showCompleteToolDetails = false,
+}: ToolRendererProps) {
   const { t } = useTranslation('message')
   const tool = execution.call.name
   const { toolCardStyle } = useSyncExternalStore(themeStore.subscribe, themeStore.getSnapshot)
   const isCompact = toolCardStyle === 'compact'
+  const effectiveCompact = isCompact && !showCompleteToolDetails
   const isActive = !execution.result
   // 运行中优先显示 Pi 流式推送的实时输出（edit/read 等非 bash 工具同样适用）
   const liveOutput = useLiveToolOutput(execution.call.id)
@@ -32,14 +39,14 @@ export function DefaultRenderer({ execution, partKey, data, onFullscreenChange }
   const showOutput = hasOutput || hasError || (isActive && !hasOutput)
 
   // compact 模式下，工具还在运行且没有任何输出时，不渲染任何东西
-  if (isCompact && isActive && !hasOutput && !hasError) {
+  if (effectiveCompact && isActive && !hasOutput && !hasError) {
     return null
   }
 
   return (
     <div className="flex flex-col gap-2">
       {/* Input — compact 模式下不渲染 */}
-      {!isCompact && (hasInput || (isActive && !hasInput)) && (
+      {!effectiveCompact && (hasInput || (isActive && !hasInput)) && (
         <ContentBlock
           stateKey={`message:${partKey}:input`}
           label={t('defaultRenderer.input')}
@@ -47,7 +54,7 @@ export function DefaultRenderer({ execution, partKey, data, onFullscreenChange }
           language={data.inputLang}
           isLoading={isActive && !hasInput}
           loadingText=""
-          defaultCollapsed={true}
+          defaultCollapsed={!showCompleteToolDetails}
           onFullscreenChange={onFullscreenChange}
           fullscreenId={`tool:${partKey}:input`}
         />
@@ -62,7 +69,7 @@ export function DefaultRenderer({ execution, partKey, data, onFullscreenChange }
           isActive={isActive}
           hasError={hasError}
           hasOutput={hasOutput}
-          compact={isCompact}
+          compact={effectiveCompact}
           onFullscreenChange={onFullscreenChange}
           fullscreenBaseId={`tool:${partKey}:output`}
           stateBaseKey={`message:${partKey}:output`}

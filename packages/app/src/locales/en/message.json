@@ -85,6 +85,11 @@
     "thinkActive": "Thinking",
     "thinkFailed_one": "{{count}} thought interrupted",
     "thinkFailed_other": "{{count}} thoughts interrupted",
+    "taskDone_one": "Completed {{count}} subagent task",
+    "taskDone_other": "Completed {{count}} subagent tasks",
+    "taskActive": "Subagent working",
+    "taskFailed_one": "{{count}} subagent task failed",
+    "taskFailed_other": "{{count}} subagent tasks failed",
     "otherDone_one": "Called {{count}} tool",
     "otherDone_other": "Called {{count}} tools",
     "otherActive": "Using tool",
@@ -106,8 +111,26 @@
     "error": "Error",
     "stop": "Stop",
     "openSession": "Open session",
+    "backToParent": "Back to parent session",
+    "virtualSession": "Session subagent",
     "waitingForResponse": "Waiting for response...",
-    "taskFailed": "Task failed"
+    "taskFailed": "Task failed",
+    "tool": "Tool",
+    "completed": "Completed",
+    "role": {
+      "user": "User",
+      "assistant": "Assistant",
+      "toolResult": "Tool result",
+      "message": "Message"
+    },
+    "status": {
+      "pending": "Pending",
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed",
+      "paused": "Paused",
+      "stopped": "Stopped"
+    }
   },
   "system": {
     "retryAttempt": "Retry attempt {{attempt}}",

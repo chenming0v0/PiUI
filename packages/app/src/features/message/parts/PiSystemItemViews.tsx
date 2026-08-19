@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
   PiBashExecutionGroupItem,
@@ -17,6 +17,9 @@ import { useDisclosureScrollLock } from '../../../hooks'
 import { useNow } from '../../../hooks/useNow'
 import { chevronClass, MessageExpandPanel, useMessageExpandRender } from '../messageExpand'
 import { ToolGroup } from './ToolGroup'
+import { useSessionNavigation } from '../../../contexts/SessionNavigationContext'
+import { subagentStore } from '../../../pi/subagents/store'
+import type { SubagentNotificationDetails } from '../../../pi/subagents/types'
 
 // ============================================
 // Pi system timeline item views
@@ -171,6 +174,17 @@ function BranchSummaryItemView({ item }: { item: PiBranchSummaryItem }) {
 }
 
 function CustomMessageItemView({ item }: { item: PiCustomMessageItem }) {
+  const { currentSessionId } = useSessionNavigation()
+  const notification = item.customType === 'subagent-notification'
+    ? parseSubagentNotification(item.details)
+    : null
+  useEffect(() => {
+    if (!currentSessionId || !notification) return
+    subagentStore.applyNotification(currentSessionId, notification)
+  }, [currentSessionId, notification])
+
+  if (notification) return null
+
   const text = typeof item.content === 'string'
     ? item.content
     : item.content
@@ -179,6 +193,26 @@ function CustomMessageItemView({ item }: { item: PiCustomMessageItem }) {
         .join('\n')
   if (!text.trim()) return null
   return <MarkdownRenderer content={text} />
+}
+
+function parseSubagentNotification(value: unknown): SubagentNotificationDetails | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const details = value as Record<string, unknown>
+  if (typeof details.id !== 'string' || typeof details.description !== 'string' || typeof details.status !== 'string') {
+    return null
+  }
+  const others = Array.isArray(details.others)
+    ? details.others.map(parseSubagentNotification).filter((item): item is SubagentNotificationDetails => item !== null)
+    : undefined
+  return {
+    id: details.id,
+    description: details.description,
+    status: details.status,
+    outputFile: typeof details.outputFile === 'string' ? details.outputFile : undefined,
+    error: typeof details.error === 'string' ? details.error : undefined,
+    resultPreview: typeof details.resultPreview === 'string' ? details.resultPreview : undefined,
+    ...(others?.length ? { others } : {}),
+  }
 }
 
 function UnknownItemView({ item }: { item: PiUnknownItem }) {

@@ -2,15 +2,27 @@ import { memo, useState, useCallback, useEffect, type RefCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ContentBlock } from '../../../../components'
 import { ChevronRightIcon, ExternalLinkIcon, StopIcon } from '../../../../components/Icons'
-import { useDisclosureScrollLock } from '../../../../hooks'
+import { useDisclosureScrollLock, useResponsiveMaxHeight } from '../../../../hooks'
 import { useSessionNavigation } from '../../../../contexts/SessionNavigationContext'
 import { abortPiOperation } from '../../../../pi/controllers/index.js'
+import { subagentStore } from '../../../../pi/subagents/store'
+import {
+  useSelectedSubagentChildId,
+  useSubagentRun,
+  useSubagentTranscript,
+} from '../../../../pi/subagents/useSubagentRun'
+import type { SubagentChild, SubagentStatus } from '../../../../pi/subagents/types'
 import { useUiDisclosureState } from '../../../../utils/uiDisclosureState'
 import type { ToolRendererProps } from '../types'
 import { MessageExpandPanel, useMessageExpandRender } from '../../messageExpand'
+import { SubagentTranscriptView as SharedSubagentTranscriptView } from '../../SubagentTranscript'
+
+// Keep the renderer export stable for existing consumers while sharing the
+// OpenCodeUI-compatible transcript surface with the rest of the message UI.
+export { SubagentTranscriptView } from '../../SubagentTranscript'
 
 // ============================================
-// Task Tool Renderer (子 agent)
+// Task Tool Renderer (会话子代理)
 //
 // 设计原则：
 // 1. 渐进式展开 - 默认显示摘要，点击展开详情
@@ -20,14 +32,27 @@ import { MessageExpandPanel, useMessageExpandRender } from '../../messageExpand'
 // ============================================
 
 export const TaskRenderer = memo(function TaskRenderer({ execution, partKey, onFullscreenChange }: ToolRendererProps) {
+  if (execution.call.name.toLowerCase() === 'task') {
+    return (
+      <LegacyTaskRenderer execution={execution} partKey={partKey} data={{}} onFullscreenChange={onFullscreenChange} />
+    )
+  }
+
+  return (
+    <SubagentTaskRenderer execution={execution} partKey={partKey} data={{}} onFullscreenChange={onFullscreenChange} />
+  )
+})
+
+const LegacyTaskRenderer = memo(function LegacyTaskRenderer({
+  execution,
+  partKey,
+  onFullscreenChange,
+}: ToolRendererProps) {
   const { t } = useTranslation('message')
   const isRunning = !execution.result
   const isCompleted = Boolean(execution.result && !execution.result.isError)
   const isError = Boolean(execution.result?.isError)
-  const [expanded, setExpanded] = useUiDisclosureState(
-    `message:${partKey}:task-body`,
-    isRunning,
-  )
+  const [expanded, setExpanded] = useUiDisclosureState(`message:${partKey}:task-body`, isRunning)
   const [isContentFullscreen, setIsContentFullscreen] = useState(false)
   const { rootRef, headerRef, withScrollLock } = useDisclosureScrollLock()
   const effectiveExpanded = expanded || isContentFullscreen
@@ -40,9 +65,12 @@ export const TaskRenderer = memo(function TaskRenderer({ execution, partKey, onF
   const agentType = (input?.subagent_type as string) || 'general'
 
   // 获取子 session ID —— 只信任 metadata.sessionId，它是后端为这个 tool call 精确设置的
-  const metadata = execution.result?.details && typeof execution.result.details === 'object' && !Array.isArray(execution.result.details)
-    ? execution.result.details as Record<string, unknown>
-    : undefined
+  const metadata =
+    execution.result?.details &&
+    typeof execution.result.details === 'object' &&
+    !Array.isArray(execution.result.details)
+      ? (execution.result.details as Record<string, unknown>)
+      : undefined
   const targetSessionId = metadata?.sessionId as string | undefined
 
   const resultOutput = execution.result
@@ -150,6 +178,174 @@ export const TaskRenderer = memo(function TaskRenderer({ execution, partKey, onF
   )
 })
 
+const SubagentTaskRenderer = memo(function SubagentTaskRenderer({
+  execution,
+  partKey,
+  onFullscreenChange,
+}: ToolRendererProps) {
+  const { t } = useTranslation('message')
+  const { currentSessionId, currentDirectory } = useSessionNavigation()
+  const parentSessionId = currentSessionId ?? `unknown:${partKey}`
+  const { run, error } = useSubagentRun({
+    execution,
+    parentSessionId,
+    workspacePath: currentDirectory,
+  })
+  const selectedChildId = useSelectedSubagentChildId()
+  const input = execution.call.arguments as Record<string, unknown> | undefined
+  const prompt = typeof input?.prompt === 'string' ? input.prompt : ''
+  const resultOutput = execution.result?.content
+    .filter(
+      (block): block is Extract<NonNullable<typeof execution.result>['content'][number], { type: 'text' }> =>
+        block.type === 'text',
+    )
+    .map(block => block.text)
+    .join('\n')
+
+  return (
+    <div className="min-w-0 space-y-2">
+      {run?.children.map((child, index) => (
+        <SubagentChildTask
+          key={child.id}
+          child={child}
+          prompt={index === 0 ? prompt : ''}
+          selected={selectedChildId === child.id}
+          stateKey={`${partKey}:${child.id}`}
+          onFullscreenChange={onFullscreenChange}
+        />
+      ))}
+
+      {run?.children.length === 0 && prompt && (
+        <div className="text-[length:var(--fs-xs)] text-text-500 leading-relaxed whitespace-nowrap overflow-hidden text-ellipsis">
+          {prompt}
+        </div>
+      )}
+
+      {run?.children.length === 0 && resultOutput && (
+        <ContentBlock
+          label={t('task.result')}
+          stateKey={`message:${partKey}:subagent-result`}
+          content={resultOutput}
+          defaultCollapsed={true}
+          onFullscreenChange={onFullscreenChange}
+          fullscreenId={`subagent:${partKey}:result`}
+        />
+      )}
+
+      {error && (
+        <div className="text-[length:var(--fs-xs)] text-danger-100 whitespace-pre-wrap break-words">{error}</div>
+      )}
+    </div>
+  )
+})
+
+const SubagentChildTask = memo(function SubagentChildTask({
+  child,
+  prompt,
+  selected,
+  stateKey,
+  onFullscreenChange,
+}: {
+  child: SubagentChild
+  prompt: string
+  selected: boolean
+  stateKey: string
+  onFullscreenChange?: (isFullscreen: boolean) => void
+}) {
+  const { t } = useTranslation('message')
+  const snapshot = useSubagentTranscript(child.id)
+  const isRunning = child.status === 'running' || child.status === 'pending'
+  const [expanded, setExpanded] = useState(isRunning || selected)
+  const { rootRef, headerRef, withScrollLock } = useDisclosureScrollLock()
+  const shouldRenderBody = useMessageExpandRender(expanded)
+  const transcriptMaxHeight = useResponsiveMaxHeight(0.25, 120, 240)
+  const transcript = snapshot?.transcript
+  const hasTranscriptRecords = Boolean(transcript?.records.length)
+  const hasTranscriptWarnings = Boolean(transcript?.warnings.length)
+
+  useEffect(() => {
+    if (selected || isRunning) setExpanded(true)
+  }, [isRunning, selected])
+
+  const handleToggle = () =>
+    withScrollLock(() => {
+      setExpanded(value => !value)
+      subagentStore.selectChild(child.id)
+    })
+
+  const handleOpen = useCallback(
+    (event: React.MouseEvent) => {
+      event.stopPropagation()
+      subagentStore.openChild(child.id)
+      setExpanded(true)
+    },
+    [child.id],
+  )
+
+  return (
+    <div ref={rootRef} className="min-w-0">
+      <TaskHeader
+        agentType={child.agent}
+        description={child.title || t('task.subtask')}
+        status={childStatusForHeader(child.status)}
+        expanded={expanded}
+        headerRef={headerRef}
+        onToggle={handleToggle}
+        onOpen={handleOpen}
+      />
+
+      <MessageExpandPanel open={expanded} innerClassName="overflow-hidden">
+        {shouldRenderBody && (
+          <div className="pt-2 space-y-3 min-w-0">
+            {prompt && (
+              <div className="text-[length:var(--fs-xs)] text-text-500 leading-relaxed whitespace-nowrap overflow-hidden text-ellipsis">
+                {prompt}
+              </div>
+            )}
+
+            {prompt && (hasTranscriptRecords || hasTranscriptWarnings || child.transcriptPath || child.sessionFile) && (
+              <hr className="border-border-200/30" />
+            )}
+
+            {(child.currentTool || child.currentPath) && (
+              <div className="font-mono text-[length:var(--fs-xxs)] text-text-500 truncate">
+                {[child.currentTool, child.currentPath].filter(Boolean).join(' · ')}
+              </div>
+            )}
+
+            {hasTranscriptRecords || hasTranscriptWarnings ? (
+              <SharedSubagentTranscriptView
+                transcript={transcript!}
+                stateKey={stateKey}
+                maxHeight={transcriptMaxHeight}
+              />
+            ) : child.transcriptPath || child.sessionFile ? (
+              <div className="text-[length:var(--fs-xs)] text-text-500 italic py-1">{t('task.waitingForResponse')}</div>
+            ) : null}
+
+            {child.output && (
+              <ContentBlock
+                label={t('task.result')}
+                stateKey={`${stateKey}:result`}
+                content={child.output}
+                defaultCollapsed={true}
+                onFullscreenChange={onFullscreenChange}
+                fullscreenId={`subagent:${child.id}:result`}
+              />
+            )}
+
+            {child.error && (
+              <div className="text-[length:var(--fs-xs)] text-danger-100 whitespace-pre-wrap break-words">
+                {child.error}
+              </div>
+            )}
+          </div>
+        )}
+      </MessageExpandPanel>
+    </div>
+  )
+})
+
 // ============================================
 // Task Header
 // ============================================
@@ -162,6 +358,7 @@ interface TaskHeaderProps {
   onToggle: () => void
   headerRef?: RefCallback<HTMLElement>
   sessionId?: string
+  onOpen?: (e: React.MouseEvent) => void
   onStop?: (e: React.MouseEvent) => void
 }
 
@@ -173,6 +370,7 @@ export const TaskHeader = memo(function TaskHeader({
   onToggle,
   headerRef,
   sessionId,
+  onOpen,
   onStop,
 }: TaskHeaderProps) {
   const { t } = useTranslation('message')
@@ -180,11 +378,16 @@ export const TaskHeader = memo(function TaskHeader({
   const handleOpenSession = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation()
+      if (onOpen) {
+        onOpen(e)
+        return
+      }
       if (!sessionId) return
       navigateToSession(sessionId, currentDirectory || undefined)
     },
-    [sessionId, navigateToSession, currentDirectory],
+    [sessionId, onOpen, navigateToSession, currentDirectory],
   )
+  const canOpen = Boolean(sessionId || onOpen)
 
   const isRunning = status === 'running' || status === 'pending'
   const isError = status === 'error'
@@ -216,7 +419,7 @@ export const TaskHeader = memo(function TaskHeader({
         </span>
       </button>
 
-      {sessionId ? (
+      {canOpen ? (
         <button
           type="button"
           onClick={handleOpenSession}
@@ -255,7 +458,7 @@ export const TaskHeader = memo(function TaskHeader({
       )}
 
       {/* Open session */}
-      {sessionId && (
+      {canOpen && (
         <button
           type="button"
           onClick={handleOpenSession}
@@ -289,3 +492,8 @@ const SubSessionView = memo(function SubSessionView(_props: SubSessionViewProps)
 // ============================================
 // Icons & Helpers
 // ============================================
+
+function childStatusForHeader(status: SubagentStatus): string {
+  if (status === 'failed') return 'error'
+  return status
+}

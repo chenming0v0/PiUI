@@ -6,6 +6,9 @@ import type { PiToolExecution } from '../../../pi/domain/index.js'
 const { getActiveCalibratedNowMock } = vi.hoisted(() => ({
   getActiveCalibratedNowMock: vi.fn<() => number | undefined>(() => undefined),
 }))
+const { taskRendererMock } = vi.hoisted(() => ({
+  taskRendererMock: vi.fn(() => null),
+}))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -38,6 +41,15 @@ vi.mock('../../../hooks/useTheme', () => ({
   }),
 }))
 
+vi.mock('../../../components/ContentBlock', () => ({
+  ContentBlock: ({ label, content }: { label: string; content?: string }) => (
+    <div>
+      <span>{label}</span>
+      <span>{content}</span>
+    </div>
+  ),
+}))
+
 vi.mock('../../../store/serverStore', () => ({
   serverStore: {
     getActiveCalibratedNow: getActiveCalibratedNowMock,
@@ -47,10 +59,10 @@ vi.mock('../../../store/serverStore', () => ({
 vi.mock('../tools', () => ({
   getToolIcon: () => <span data-testid="tool-icon">icon</span>,
   extractToolData: () => ({}),
-  getToolConfig: () => undefined,
+  getToolConfig: (name: string) => name === 'subagent' ? { renderer: taskRendererMock } : undefined,
   DefaultRenderer: () => null,
   TodoRenderer: () => null,
-  TaskRenderer: () => null,
+  TaskRenderer: taskRendererMock,
   hasTodos: () => false,
 }))
 
@@ -61,6 +73,25 @@ function createRunningExecution(): PiToolExecution {
       id: 'call-1',
       name: 'bash',
       arguments: { command: 'npm run build' },
+    },
+  }
+}
+
+function createCompletedSubagentExecution(): PiToolExecution {
+  return {
+    call: {
+      type: 'toolCall',
+      id: 'subagent-call-1',
+      name: 'subagent',
+      arguments: { agent: 'scout', task: 'Inspect the codebase' },
+    },
+    result: {
+      role: 'toolResult',
+      toolCallId: 'subagent-call-1',
+      toolName: 'subagent',
+      timestamp: 1,
+      content: [{ type: 'text', text: 'done' }],
+      isError: false,
     },
   }
 }
@@ -122,5 +153,19 @@ describe('ToolPartView running duration', () => {
 
     rerender(<ToolPartView execution={execution} partKey="tool-1" descriptive />)
     expect(container.firstElementChild?.className).toContain('pt-1')
+  })
+
+  it('keeps completed subagent renderers mounted while the outer card is collapsed', () => {
+    render(<ToolPartView execution={createCompletedSubagentExecution()} partKey="subagent-1" />)
+
+    expect(taskRendererMock).toHaveBeenCalledOnce()
+  })
+
+  it('uses the OpenCodeUI Task label and task description for compatible subagent tools', () => {
+    render(<ToolPartView execution={createCompletedSubagentExecution()} partKey="subagent-task" compact />)
+
+    expect(screen.getByText('Task')).toBeInTheDocument()
+    expect(screen.getByText('Inspect the codebase')).toBeInTheDocument()
+    expect(screen.queryByText('Subagent')).not.toBeInTheDocument()
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PiToolExecution } from '../../../pi/domain/index.js'
-import { defaultExtractData, extractToolData } from './registry'
+import { defaultExtractData, extractToolData, getToolConfig } from './registry'
 
 describe('defaultExtractData', () => {
   it('extracts files and diagnostics from result details', () => {
@@ -76,5 +76,27 @@ describe('defaultExtractData', () => {
     expect(extracted.cwd).toBeUndefined()
     expect(extracted.truncated).toBe(true)
     expect(extracted.fullOutputPath).toBe('/tmp/pi-bash-abc.log')
+  })
+})
+
+describe('subagent tool registry', () => {
+  it('routes the complete compatible tool family through the task renderer', () => {
+    for (const name of [
+      'Agent',
+      'get_subagent_result',
+      'steer_subagent',
+      'task',
+      'subagent',
+      'subagent_wait',
+      'subagent_spawn',
+      'subagent_send',
+      'subagent_manage',
+      'subagent_mailbox',
+      'subagent_consult',
+      'subagent-consult',
+      'Subagent Consult',
+    ]) {
+      expect(getToolConfig(name)?.renderer).toBe(getToolConfig('subagent')?.renderer)
+    }
   })
 })

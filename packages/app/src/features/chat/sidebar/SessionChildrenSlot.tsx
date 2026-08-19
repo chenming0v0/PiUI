@@ -1,8 +1,12 @@
 import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { UiSession } from '../../../types/session'
 import { useInputCapabilities } from '../../../hooks/useInputCapabilities'
 import { SessionListItem } from '../../sessions'
 import { flattenSessionHierarchy } from '../../../pi/sessionHierarchy'
+import { subagentStore } from '../../../pi/subagents/store'
+import { useSubagentStoreVersion } from '../../../pi/subagents/useSubagentRun'
+import type { SubagentChild } from '../../../pi/subagents/types'
 
 interface SessionChildrenSlotProps {
   parentSession: UiSession
@@ -28,15 +32,26 @@ export function SessionChildrenSlot({
   onToggleSessionSelection,
 }: SessionChildrenSlotProps) {
   const { preferTouchUi } = useInputCapabilities()
+  const { t } = useTranslation('message')
+  const subagentStoreVersion = useSubagentStoreVersion()
   const rows = useMemo(
     () => flattenSessionHierarchy(parentSession.id, children, childrenByParent),
     [parentSession.id, children, childrenByParent],
   )
-
-  if (rows.length === 0) return null
+  const virtualChildren = useMemo(
+    () => {
+      void subagentStoreVersion
+      return subagentStore.getVirtualChildren(
+        parentSession.id,
+        rows.flatMap(row => row.session.path ? [row.session.path] : []),
+      )
+    },
+    [parentSession.id, rows, subagentStoreVersion],
+  )
+  if (rows.length === 0 && virtualChildren.length === 0) return null
 
   return (
-    <div>
+    <div className="ml-3">
       {rows.map((row, index) => {
         const isChecked = selectedSessionIds?.has(row.session.id) ?? false
         const previous = rows[index - 1]
@@ -61,7 +76,10 @@ export function SessionChildrenSlot({
             <SessionListItem
               session={row.session}
               isSelected={row.session.id === selectedSessionId}
-              onSelect={() => onSelect(row.session)}
+              onSelect={() => {
+                subagentStore.closeChild()
+                onSelect(row.session)
+              }}
               onRename={() => undefined}
               onDelete={() => undefined}
               preferTouchUi={preferTouchUi}
@@ -80,6 +98,50 @@ export function SessionChildrenSlot({
           </div>
         )
       })}
+      {!isEditMode && virtualChildren.map(child => {
+        const session = virtualSession(parentSession, child)
+        return (
+          <div key={child.id} data-virtual-subagent="true">
+            <SessionListItem
+              session={session}
+              isSelected={subagentStore.getSelectedChildId() === child.id}
+              onSelect={() => {
+                subagentStore.openChild(child.id)
+                onSelect(parentSession)
+              }}
+              onRename={() => undefined}
+              onDelete={() => undefined}
+              preferTouchUi={preferTouchUi}
+              density="minimal"
+              showDirectory={false}
+              readOnly
+              statusOverride={statusOverride(child, t)}
+            />
+          </div>
+        )
+      })}
     </div>
   )
+}
+
+function virtualSession(parent: UiSession, child: SubagentChild): UiSession {
+  const updatedAt = child.lastActivityAt ?? parent.updatedAt
+  return {
+    id: child.id,
+    directory: parent.directory,
+    title: child.title || child.agent,
+    firstMessage: child.title,
+    createdAt: updatedAt,
+    updatedAt,
+    path: child.sessionFile,
+    parentSessionPath: parent.path,
+  }
+}
+
+function statusOverride(child: SubagentChild, t: (key: string) => string) {
+  if (child.status === 'failed') return { dot: 'bg-danger-100', label: t('task.status.failed'), pulse: false }
+  if (child.status === 'paused') return { dot: 'bg-warning-100', label: t('task.status.paused'), pulse: false }
+  if (child.status === 'completed') return { dot: 'bg-accent-secondary-100', label: t('task.status.completed'), pulse: false }
+  if (child.status === 'stopped') return { dot: 'bg-text-500', label: t('task.status.stopped'), pulse: false }
+  return { dot: 'bg-success-100', label: t(`task.status.${child.status}`), pulse: true }
 }

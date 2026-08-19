@@ -265,6 +265,10 @@ export function assistantHasFinalContent(item: PiAssistantMessageItem): boolean 
 
 interface MessageRendererProps {
   item: PiTimelineItem
+  /** Read-only child sessions show the complete workflow on first open. */
+  expandToolsByDefault?: boolean
+  /** Read-only child sessions show complete JSON tool arguments and output blocks. */
+  showCompleteToolDetails?: boolean
   /** 回合总时长（毫秒），仅在回合最后一条 assistant 消息上有值 */
   turnDuration?: number
   /**
@@ -285,6 +289,8 @@ interface MessageRendererProps {
 
 export const MessageRenderer = memo(function MessageRenderer({
   item,
+  expandToolsByDefault = false,
+  showCompleteToolDetails = false,
   turnDuration,
   isTurnLatestAssistant = true,
   processContentScope = 'all',
@@ -311,6 +317,8 @@ export const MessageRenderer = memo(function MessageRenderer({
     return (
       <AssistantMessageView
         item={item}
+        expandToolsByDefault={expandToolsByDefault}
+        showCompleteToolDetails={showCompleteToolDetails}
         turnDuration={turnDuration}
         isTurnLatestAssistant={isTurnLatestAssistant}
         processContentScope={processContentScope}
@@ -625,11 +633,15 @@ const UserMessageView = memo(function UserMessageView({
 
 const AssistantMessageView = memo(function AssistantMessageView({
   item,
+  expandToolsByDefault = false,
+  showCompleteToolDetails = false,
   turnDuration,
   isTurnLatestAssistant = true,
   processContentScope = 'all',
 }: {
   item: PiAssistantMessageItem
+  expandToolsByDefault?: boolean
+  showCompleteToolDetails?: boolean
   turnDuration?: number
   isTurnLatestAssistant?: boolean
   processContentScope?: ProcessContentScope
@@ -752,6 +764,8 @@ const AssistantMessageView = memo(function AssistantMessageView({
                   executions={renderItem.executions}
                   isStreaming={isStreaming}
                   modelLabel={modelLabel}
+                  defaultExpanded={expandToolsByDefault}
+                  showCompleteToolDetails={showCompleteToolDetails}
                 />
               )
             }

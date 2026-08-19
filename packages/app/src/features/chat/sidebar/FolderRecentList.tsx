@@ -23,6 +23,8 @@ import { pinnedSessionsStore, type PinnedSessionEntry } from '../../../store/pin
 import { SessionListItem } from '../../sessions'
 import { getSelectionRoundClass } from '../../sessions/selectionRound'
 import { SessionChildrenSlot } from './SessionChildrenSlot'
+import { subagentStore } from '../../../pi/subagents/store'
+import { useSubagentStoreVersion } from '../../../pi/subagents/useSubagentRun'
 
 const DIRECTORY_PAGE_SIZE = 5
 
@@ -670,6 +672,14 @@ function PinnedFolderSection({
 }: PinnedFolderSectionProps) {
   const { t } = useTranslation(['commands', 'chat'])
   const [isExpanded, setIsExpanded] = useState(true)
+  const subagentStoreVersion = useSubagentStoreVersion()
+  const hasVirtualChildren = useCallback(
+    (sessionId: string) => {
+      void subagentStoreVersion
+      return subagentStore.getChildren(sessionId).length > 0
+    },
+    [subagentStoreVersion],
+  )
 
   return (
     <div className="relative transition-all duration-150 group/folder">
@@ -717,14 +727,14 @@ function PinnedFolderSection({
                   onToggleSessionSelection ? options => onToggleSessionSelection(session.id, options) : undefined
                 }
               />
-              {onSelectChildSession &&
-                (expandedChildSessionIds?.has(session.id) || inlineChildSessions?.has(session.id)) && (
+              {(onSelectChildSession || hasVirtualChildren(session.id)) &&
+                (expandedChildSessionIds?.has(session.id) || inlineChildSessions?.has(session.id) || hasVirtualChildren(session.id)) && (
                   <SessionChildrenSlot
                     parentSession={session}
                     selectedSessionId={selectedSessionId}
                     fetchAll={expandedChildSessionIds?.has(session.id)}
                     children={inlineChildSessions?.get(session.id)}
-                    onSelect={onSelectChildSession}
+                    onSelect={onSelectChildSession ?? onSelectSession}
                     isEditMode={isEditMode}
                     selectedSessionIds={selectedSessionIds}
                     onToggleSessionSelection={onToggleSessionSelection}
@@ -853,6 +863,14 @@ function FolderRecentSection({
   const hasWorkspaceTree = workspaceDirectories.length > 0
   const workspaceFallbackName = getDirectoryName(project.path) || project.path
   const { vcsInfo, isLoading: isBranchLoading } = useVcsInfo(sectionKind === 'workspace' ? project.path : undefined)
+  const subagentStoreVersion = useSubagentStoreVersion()
+  const hasVirtualChildren = useCallback(
+    (sessionId: string) => {
+      void subagentStoreVersion
+      return subagentStore.getChildren(sessionId).length > 0
+    },
+    [subagentStoreVersion],
+  )
 
   useEffect(() => {
     if (isExpanded && inView) {
@@ -1094,14 +1112,14 @@ function FolderRecentSection({
                             : undefined
                         }
                       />
-                      {onSelectChildSession &&
-                        (expandedChildSessionIds?.has(session.id) || inlineChildSessions?.has(session.id)) && (
+                      {(onSelectChildSession || hasVirtualChildren(session.id)) &&
+                        (expandedChildSessionIds?.has(session.id) || inlineChildSessions?.has(session.id) || hasVirtualChildren(session.id)) && (
                           <SessionChildrenSlot
                             parentSession={session}
                             selectedSessionId={selectedSessionId}
                             fetchAll={expandedChildSessionIds?.has(session.id)}
                             children={inlineChildSessions?.get(session.id)}
-                            onSelect={onSelectChildSession}
+                            onSelect={onSelectChildSession ?? onSelectSession}
                             isEditMode={isEditMode}
                             selectedSessionIds={selectedSessionIds}
                             onToggleSessionSelection={onToggleSessionSelection}

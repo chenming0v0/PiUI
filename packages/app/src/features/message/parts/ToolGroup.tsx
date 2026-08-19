@@ -10,6 +10,7 @@ import { useUiDisclosureState } from '../../../utils/uiDisclosureState'
 import { MessageExpandPanel, useMessageExpandRender } from '../messageExpand'
 import { MSG_SPACING } from '../messageSpacing'
 import { ToolPartView } from './ToolPartView'
+import { isSubagentToolName } from '../../../pi/subagents/normalize'
 
 // ============================================
 // Tool Group (连续的 tool parts)
@@ -27,13 +28,15 @@ interface ToolGroupProps {
   /** 组内工具初始即展开（用户发起的 bash：发命令就是为了看输出）。
    *  仅影响初始状态；用户手动折叠后保持折叠（respectUser）。 */
   defaultExpanded?: boolean
+  /** Virtual child sessions render complete tool arguments and output blocks. */
+  showCompleteToolDetails?: boolean
 }
 
 /** 用户需要阅读/交互的工具：沉浸模式下这些工具完成后保持展开 */
 const READABLE_TOOL_PATTERNS = /bash|\bsh\b|cmd|terminal|shell|write|save|edit|replace|patch|todo|question|ask/i
 
 function isReadableTool(toolName: string): boolean {
-  return READABLE_TOOL_PATTERNS.test(toolName.toLowerCase())
+  return isSubagentToolName(toolName) || READABLE_TOOL_PATTERNS.test(toolName.toLowerCase())
 }
 
 export const ToolGroup = memo(function ToolGroup({
@@ -43,6 +46,7 @@ export const ToolGroup = memo(function ToolGroup({
   isStreaming,
   modelLabel,
   defaultExpanded = false,
+  showCompleteToolDetails = false,
 }: ToolGroupProps) {
   const { t } = useTranslation('message')
   const { descriptiveToolSteps, immersiveMode, processCollapseEnabled } = useTheme()
@@ -145,23 +149,26 @@ export const ToolGroup = memo(function ToolGroup({
   const showStepsHeader = totalCount > 1 || descriptiveToolSteps
 
   // 只 map 一次：有 header 时受 expand mount 控制，无 header 时始终挂载
+  const mountedExecutions = !showStepsHeader || shouldRenderBody
+    ? executions
+    : executions.filter(execution => isSubagentToolName(execution.call.name))
+
   const toolParts =
-    !showStepsHeader || shouldRenderBody
-      ? executions.map((execution, idx) => (
+    mountedExecutions.map((execution, idx) => (
           <ToolPartView
             key={execution.call.id}
             execution={execution}
             partKey={`${groupId}:${execution.call.id}`}
             isFirst={idx === 0}
-            isLast={idx === executions.length - 1}
+            isLast={idx === mountedExecutions.length - 1}
             compact={isSingleCompact}
             descriptive={descriptiveToolSteps}
             isStreaming={isStreaming}
             startedAt={startedAt}
             defaultExpanded={defaultExpanded}
+            showCompleteToolDetails={showCompleteToolDetails}
           />
         ))
-      : null
 
   // 统一容器结构 — ToolPartView 始终在同一 React 树位置，
   // streaming→idle / 1→N 工具切换时不 remount，expanded 状态不丢失
@@ -373,7 +380,7 @@ function getToolSummaryCategory(toolName: string): ToolSummaryCategory {
   const lower = toolName.toLowerCase()
 
   if (lower.includes('todo')) return 'todo'
-  if (lower === 'task') return 'task'
+  if (isSubagentToolName(toolName)) return 'task'
   if (lower.includes('question') || lower.includes('ask')) return 'question'
   if (lower.includes('skill')) return 'skill'
   if (

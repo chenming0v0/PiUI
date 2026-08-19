@@ -66,7 +66,8 @@ export default defineConfig({
           // 语言 grammar（@shikijs/langs/*）由 dynamic import 自动拆分
           if ((id.includes('shiki') || id.includes('@shikijs/')) && !id.includes('@shikijs/langs'))
             return 'vendor-shiki'
-          if (id.includes('marked') || id.includes('dompurify') || id.includes('morphdom') || id.includes('katex')) return 'vendor-markdown'
+          if (id.includes('marked') || id.includes('dompurify') || id.includes('morphdom') || id.includes('katex'))
+            return 'vendor-markdown'
 
           if (id.includes('@tauri-apps/')) return 'vendor-tauri'
         },
@@ -82,6 +83,7 @@ export default defineConfig({
   clearScreen: false,
 
   server: {
+    port: 5174,
     // Tauri mobile dev 需要通过网络访问 Vite dev server
     // 默认监听所有接口（IPv4 127.0.0.1 + IPv6 ::1 双栈）：浏览器（尤其
     // Firefox）把 localhost 优先解析为 ::1，若只监听 IPv4，WebSocket 升级

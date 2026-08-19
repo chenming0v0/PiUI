@@ -5,8 +5,12 @@ import type {
   SubagentStatus,
   SubagentToolResultLike,
 } from './types'
+import { parseSubagentMessages, type SubagentTranscript } from './transcript'
 
 const SUBAGENT_TOOL_NAMES = new Set([
+  'agent',
+  'get_subagent_result',
+  'steer_subagent',
   'task',
   'subagent',
   'subagent_wait',
@@ -14,9 +18,12 @@ const SUBAGENT_TOOL_NAMES = new Set([
   'subagent_send',
   'subagent_manage',
   'subagent_mailbox',
+  'subagent_consult',
 ])
 
 const MANAGEMENT_TOOL_NAMES = new Set([
+  'get_subagent_result',
+  'steer_subagent',
   'subagent_wait',
   'subagent_send',
   'subagent_manage',
@@ -24,68 +31,95 @@ const MANAGEMENT_TOOL_NAMES = new Set([
 ])
 
 export function isSubagentToolName(name: string): boolean {
-  return SUBAGENT_TOOL_NAMES.has(name.trim().toLowerCase())
+  return SUBAGENT_TOOL_NAMES.has(normalizeSubagentToolName(name))
 }
 
 export function normalizeSubagentExecution(input: NormalizeSubagentExecutionInput): SubagentRun | null {
-  const toolName = input.toolName.trim().toLowerCase()
+  const toolName = normalizeSubagentToolName(input.toolName)
   if (!isSubagentToolName(toolName)) return null
 
   const args = record(input.arguments)
   const result = input.result ?? input.liveResult
   const details = record(result?.details)
   const management = isManagementExecution(toolName, args)
-  const runId = firstString(
-    details.runId,
-    details.asyncId,
-    details.agentId,
-    details.id,
-    args.runId,
-    args.id,
-    args.agentId,
-    input.toolCallId,
-  ) ?? input.toolCallId
+  const runId =
+    firstString(
+      details.runId,
+      details.asyncId,
+      details.agentId,
+      details.id,
+      args.runId,
+      args.id,
+      args.agentId,
+      args.agent_id,
+      input.toolCallId,
+    ) ?? input.toolCallId
   const asyncDir = firstString(details.asyncDir)
-  const background = details.background === true || Boolean(asyncDir) || args.async === true
+  const background =
+    toolName === 'subagent_spawn' ||
+    (toolName === 'agent' && args.run_in_background === true) ||
+    details.background === true ||
+    details.status === 'background' ||
+    Boolean(asyncDir) ||
+    args.async === true
   const title = executionTitle(args)
   const mode = firstString(details.mode) ?? (management ? 'management' : 'single')
+  const workflowRoot =
+    mode.toLowerCase().includes('workflow') || details.workflowScript !== undefined || details.workflow !== undefined
   const resultText = toolResultText(result)
+  const explicitStatus = normalizedStatus(firstString(details.state, details.status))
 
-  const resultChildren = array(details.results).map((value, index) => childFromRecord({
-    value,
-    index,
-    runId,
-    input,
-    args,
-    asyncDir,
-    resultText,
-    terminalResult: Boolean(input.result),
-  }))
-  const progressChildren = array(details.progress).map((value, index) => childFromRecord({
-    value,
-    index,
-    runId,
-    input,
-    args,
-    asyncDir,
-    resultText: undefined,
-    terminalResult: false,
-  }))
-  const completionChildren = completionRecords(details, input, args)
-  let children = mergeChildren([...resultChildren, ...progressChildren, ...completionChildren])
-
-  if (children.length === 0 && !management) {
-    children = [childFromRecord({
-      value: details,
-      index: 0,
+  const resultChildren = array(details.results).map((value, index) =>
+    childFromRecord({
+      value,
+      index,
       runId,
       input,
       args,
       asyncDir,
       resultText,
-      terminalResult: Boolean(input.result) && !background,
-      forcedStatus: background && !result?.isError ? 'running' : undefined,
-    })]
+      terminalResult: Boolean(input.result),
+    }),
+  )
+  const progressChildren = array(details.progress).map((value, index) =>
+    childFromRecord({
+      value,
+      index,
+      runId,
+      input,
+      args,
+      asyncDir,
+      resultText: undefined,
+      terminalResult: false,
+    }),
+  )
+  const completionChildren = completionRecords(details, input, args)
+  let children = mergeChildren([...resultChildren, ...progressChildren, ...completionChildren])
+
+  if (children.length === 0 && !management && !workflowRoot) {
+    children = [
+      toolName === 'subagent_consult'
+        ? consultChildFromDetails({
+            details,
+            runId,
+            input,
+            args,
+            asyncDir,
+            resultText,
+            terminalResult: Boolean(input.result),
+          })
+        : childFromRecord({
+            value: details,
+            index: 0,
+            runId,
+            input,
+            args,
+            asyncDir,
+            resultText,
+            terminalResult: Boolean(input.result) && !background,
+            forcedStatus: background && !result?.isError ? 'running' : undefined,
+          }),
+    ]
   }
 
   return {
@@ -95,10 +129,51 @@ export function normalizeSubagentExecution(input: NormalizeSubagentExecutionInpu
     toolName,
     title,
     mode,
-    status: runStatus(children, result, management),
+    status:
+      explicitStatus ??
+      (children.length === 0 && background && !result?.isError ? 'running' : runStatus(children, result, management)),
     management,
     background,
     asyncDir,
+    children,
+  }
+}
+
+function normalizeSubagentToolName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+}
+
+export function mergeSubagentStatus(run: SubagentRun, rawStatus: unknown): SubagentRun {
+  const status = record(rawStatus)
+  const asyncDir = firstString(status.asyncDir, run.asyncDir)
+  const childRecords = [...array(status.steps), ...array(status.children), ...array(status.results)]
+  const statusChildren = childRecords.map((value, index) =>
+    childFromRecord({
+      value,
+      index,
+      runId: firstString(status.runId, status.asyncId, run.id) ?? run.id,
+      input: {
+        toolName: run.toolName,
+        toolCallId: run.toolCallId,
+        parentSessionId: run.parentSessionId,
+        arguments: {},
+      },
+      args: {},
+      asyncDir,
+      terminalResult: isTerminalStatus(status.state) || isTerminalStatus(status.status),
+    }),
+  )
+  const children = mergeChildren([...run.children, ...statusChildren])
+  const explicitStatus = normalizedStatus(firstString(status.state, status.status))
+
+  return {
+    ...run,
+    asyncDir,
+    background: true,
+    status: explicitStatus ?? runStatus(children, undefined, run.management),
     children,
   }
 }
@@ -115,16 +190,154 @@ type ChildInput = {
   forcedStatus?: SubagentStatus
 }
 
+function consultChildFromDetails(
+  options: Omit<ChildInput, 'value' | 'index' | 'forcedStatus'> & {
+    details: Record<string, unknown>
+  },
+): SubagentChild {
+  const progress = record(options.details.progress)
+  const child = record(options.details.child)
+  const activities = array(progress.recentActivity).map(record)
+  const activityTotal = integer(progress.recentActivityTotal) ?? activities.length
+  const activityOffset = Math.max(0, activityTotal - activities.length)
+  const latestTool = [...activities].reverse().find(activity => activity.type === 'toolCall')
+  const output = firstVisibleConsultText(child.partialOutput, options.resultText)
+  const inlineTranscript = consultInlineTranscript(
+    options.input.toolCallId,
+    options.args,
+    activities,
+    activityOffset,
+    output,
+  )
+  const value = {
+    ...options.details,
+    ...child,
+    agent: firstString(options.details.agent, options.args.agent),
+    task: firstString(options.args.task),
+    status: firstString(progress.phase),
+    currentTool: firstString(latestTool?.name),
+    currentPath: consultActivityPath(record(latestTool?.args)),
+    ...(output ? { output } : {}),
+  }
+  const normalized = childFromRecord({
+    value,
+    index: 0,
+    runId: options.runId,
+    input: options.input,
+    args: options.args,
+    asyncDir: options.asyncDir,
+    resultText: undefined,
+    terminalResult: options.terminalResult,
+  })
+
+  const messageTranscript = normalized.inlineTranscript
+  const mergedTranscript = mergeInlineTranscripts(inlineTranscript, messageTranscript)
+  return mergedTranscript.records.length > 0 ? { ...normalized, inlineTranscript: mergedTranscript } : normalized
+}
+
+function mergeInlineTranscripts(
+  first: SubagentTranscript,
+  second: SubagentTranscript | undefined,
+): SubagentTranscript {
+  if (!second || second.records.length === 0) return first
+  const records = [...first.records]
+  const keys = new Set(records.map(inlineTranscriptRecordKey))
+  for (const record of second.records) {
+    const key = inlineTranscriptRecordKey(record)
+    if (keys.has(key)) continue
+    keys.add(key)
+    records.push(record)
+  }
+  return {
+    source: second.source,
+    records,
+    warnings: [...new Set([...first.warnings, ...second.warnings])],
+  }
+}
+
+function inlineTranscriptRecordKey(record: SubagentTranscript['records'][number]): string {
+  if (record.kind === 'tool_start' || record.kind === 'tool_end') {
+    return `${record.kind}:${record.toolCallId ?? ''}:${record.toolName ?? ''}`
+  }
+  return JSON.stringify(record)
+}
+
+function consultInlineTranscript(
+  toolCallId: string,
+  args: Record<string, unknown>,
+  activities: Record<string, unknown>[],
+  activityOffset: number,
+  output: string | undefined,
+): SubagentTranscript {
+  const records: SubagentTranscript['records'] = []
+  const task = firstString(args.task)
+  if (task) {
+    records.push({
+      kind: 'message',
+      message: { role: 'user', content: [{ type: 'text', text: `Task: ${task}` }] },
+    })
+  }
+
+  const activityTexts = new Set<string>()
+  activities.forEach((activity, index) => {
+    if (activity.type === 'text') {
+      const text = firstVisibleConsultText(activity.text)
+      if (!text) return
+      activityTexts.add(text)
+      records.push({
+        kind: 'message',
+        message: { role: 'assistant', content: [{ type: 'thinking', thinking: text }] },
+      })
+      return
+    }
+    if (activity.type !== 'toolCall') return
+    const toolName = firstString(activity.name)
+    if (!toolName) return
+    records.push({
+      kind: 'tool_start',
+      toolCallId: `${toolCallId}:consult:${activityOffset + index}`,
+      toolName,
+      argsPayload: JSON.stringify(record(activity.args)),
+    })
+  })
+
+  if (output && !activityTexts.has(output)) {
+    records.push({
+      kind: 'message',
+      message: { role: 'assistant', content: [{ type: 'text', text: output }] },
+    })
+  }
+
+  return { source: 'session', records, warnings: [] }
+}
+
+function consultActivityPath(args: Record<string, unknown>): string | undefined {
+  return firstString(args.path, args.file_path, args.cwd, args.glob, args.pattern)
+}
+
+function firstVisibleConsultText(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const text = value.trim()
+    if (!text || text === '(running...)' || text === 'Read-only subagent consultation starting.') continue
+    return text
+  }
+  return undefined
+}
+
 function childFromRecord(options: ChildInput): SubagentChild {
   const value = record(options.value)
   const progress = record(value.progress)
   const artifactPaths = record(value.artifactPaths)
   const index = integer(value.index) ?? options.index
   const childRunId = firstString(value.runId, value.id, options.runId) ?? options.runId
-  const agent = firstString(value.agent, value.name, options.args.agent, options.args.subagent_type) ?? 'subagent'
+  const agent =
+    firstString(value.agent, value.name, value.displayName, options.args.agent, options.args.subagent_type) ??
+    'subagent'
   const title = firstString(value.task, value.description, value.label, value.title) ?? executionTitle(options.args)
   const output = firstString(value.finalOutput, value.output, value.summary, value.result, options.resultText)
   const error = firstString(value.error, value.errorMessage)
+  const inlineTranscript = Array.isArray(value.messages) ? parseSubagentMessages(value.messages) : undefined
 
   return {
     id: `${childRunId}:${index}`,
@@ -136,13 +349,22 @@ function childFromRecord(options: ChildInput): SubagentChild {
     status: options.forcedStatus ?? childStatus(value, progress, options.input.result, options.terminalResult),
     index,
     sessionFile: firstString(value.sessionFile, value.sessionPath),
-    transcriptPath: firstString(value.transcriptPath, artifactPaths.transcriptPath, artifactPaths.transcript),
+    transcriptPath: firstString(
+      value.transcriptPath,
+      artifactPaths.transcriptPath,
+      artifactPaths.transcript,
+      value.outputFile,
+      options.resultText ? labeledPath(options.resultText, 'Output file') : undefined,
+    ),
     asyncDir: firstString(value.asyncDir, options.asyncDir),
     currentTool: firstString(value.currentTool, progress.currentTool),
     currentPath: firstString(value.currentPath, progress.currentPath),
     lastActivityAt: finiteNumber(value.lastActivityAt) ?? finiteNumber(progress.lastActivityAt),
     error,
     output,
+    ...(inlineTranscript && (inlineTranscript.records.length > 0 || inlineTranscript.warnings.length > 0)
+      ? { inlineTranscript }
+      : {}),
   }
 }
 
@@ -160,21 +382,29 @@ function completionRecords(
     for (const [childIndex, rawChild] of results.entries()) {
       const child = record(rawChild)
       const childRunId = firstString(child.runId, completionRunId) ?? completionRunId
+      const childStatus =
+        child.success === false
+          ? 'failed'
+          : child.success === true
+            ? 'completed'
+            : firstString(child.status, child.state, completion.success === false ? 'failed' : completion.state)
       const value = {
         ...child,
         runId: childRunId,
         index: integer(child.index) ?? childIndex,
-        status: completion.success === false ? 'failed' : completion.state,
+        ...(childStatus ? { status: childStatus } : {}),
       }
-      children.push(childFromRecord({
-        value,
-        index: completionIndex + childIndex,
-        runId: childRunId,
-        input,
-        args,
-        resultText: undefined,
-        terminalResult: true,
-      }))
+      children.push(
+        childFromRecord({
+          value,
+          index: completionIndex + childIndex,
+          runId: childRunId,
+          input,
+          args,
+          resultText: undefined,
+          terminalResult: true,
+        }),
+      )
     }
   }
   return children
@@ -202,6 +432,7 @@ function mergeChild(previous: SubagentChild, next: SubagentChild): SubagentChild
     lastActivityAt: next.lastActivityAt ?? previous.lastActivityAt,
     error: next.error ?? previous.error,
     output: next.output ?? previous.output,
+    inlineTranscript: next.inlineTranscript ?? previous.inlineTranscript,
   }
 }
 
@@ -212,12 +443,14 @@ function childStatus(
   terminalResult: boolean,
 ): SubagentStatus {
   if (value.stopped === true || value.interrupted === true) return 'stopped'
-  if (value.timedOut === true || result?.isError === true || firstString(value.error, value.errorMessage)) return 'failed'
+  if (value.timedOut === true || result?.isError === true || firstString(value.error, value.errorMessage))
+    return 'failed'
   const status = firstString(value.status, value.state, progress.status)?.toLowerCase()
   if (status === 'pending' || status === 'queued') return 'pending'
   if (status === 'running' || status === 'active' || status === 'detached') return 'running'
-  if (status === 'complete' || status === 'completed' || status === 'success' || status === 'succeeded') return 'completed'
-  if (status === 'failed' || status === 'error' || status === 'timed_out') return 'failed'
+  if (status === 'complete' || status === 'completed' || status === 'success' || status === 'succeeded')
+    return 'completed'
+  if (status === 'failed' || status === 'error' || status === 'timed_out' || status === 'rejected') return 'failed'
   if (status === 'paused') return 'paused'
   if (status === 'stopped' || status === 'cancelled' || status === 'interrupted') return 'stopped'
   const exitCode = finiteNumber(value.exitCode)
@@ -225,7 +458,11 @@ function childStatus(
   return terminalResult ? 'completed' : 'running'
 }
 
-function runStatus(children: SubagentChild[], result: SubagentToolResultLike | undefined, management: boolean): SubagentStatus {
+function runStatus(
+  children: SubagentChild[],
+  result: SubagentToolResultLike | undefined,
+  management: boolean,
+): SubagentStatus {
   if (result?.isError) return 'failed'
   if (children.some(child => child.status === 'running' || child.status === 'pending')) return 'running'
   if (children.some(child => child.status === 'failed')) return 'failed'
@@ -235,9 +472,34 @@ function runStatus(children: SubagentChild[], result: SubagentToolResultLike | u
   return result || management ? 'completed' : 'running'
 }
 
+function normalizedStatus(value: string | undefined): SubagentStatus | undefined {
+  if (!value) return undefined
+  const status = value.toLowerCase()
+  if (status === 'pending' || status === 'queued') return 'pending'
+  if (status === 'running' || status === 'active' || status === 'detached') return 'running'
+  if (status === 'complete' || status === 'completed' || status === 'success' || status === 'succeeded')
+    return 'completed'
+  if (
+    status === 'failed' ||
+    status === 'error' ||
+    status === 'timed_out' ||
+    status === 'timeout' ||
+    status === 'rejected'
+  )
+    return 'failed'
+  if (status === 'paused') return 'paused'
+  if (status === 'stopped' || status === 'cancelled' || status === 'interrupted') return 'stopped'
+  return undefined
+}
+
+function isTerminalStatus(value: unknown): boolean {
+  const status = typeof value === 'string' ? normalizedStatus(value) : undefined
+  return status === 'completed' || status === 'failed' || status === 'stopped'
+}
+
 function isManagementExecution(toolName: string, args: Record<string, unknown>): boolean {
   if (MANAGEMENT_TOOL_NAMES.has(toolName)) return true
-  if (toolName !== 'subagent') return false
+  if (toolName !== 'subagent' && toolName !== 'agent') return false
   return typeof args.action === 'string' && args.action.trim().length > 0
 }
 
@@ -248,14 +510,16 @@ function executionTitle(args: Record<string, unknown>): string {
 function toolResultText(result: SubagentToolResultLike | undefined): string | undefined {
   if (!Array.isArray(result?.content)) return undefined
   const text = result.content
-    .flatMap(block => record(block).type === 'text' && typeof record(block).text === 'string' ? [record(block).text as string] : [])
+    .flatMap(block =>
+      record(block).type === 'text' && typeof record(block).text === 'string' ? [record(block).text as string] : [],
+    )
     .join('\n')
     .trim()
   return text || undefined
 }
 
 function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 }
 
 function array(value: unknown): unknown[] {
@@ -272,4 +536,9 @@ function finiteNumber(value: unknown): number | undefined {
 
 function integer(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) ? value : undefined
+}
+
+function labeledPath(text: string, label: string): string | undefined {
+  const match = text.match(new RegExp(`^${label}:\\s*(.+)$`, 'im'))
+  return match?.[1]?.trim() || undefined
 }

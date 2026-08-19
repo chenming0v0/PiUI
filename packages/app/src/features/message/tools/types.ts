@@ -65,6 +65,8 @@ export interface ToolRendererProps {
   execution: PiToolExecution
   /** Stable key for expand-state persistence (entry id + block index) */
   partKey: string
+  /** Read-only virtual child sessions show complete tool arguments and output. */
+  showCompleteToolDetails?: boolean
   data: ExtractedToolData
   /** 子组件全屏状态变化时回调，用于阻止父级自动收起 */
   onFullscreenChange?: (isFullscreen: boolean) => void

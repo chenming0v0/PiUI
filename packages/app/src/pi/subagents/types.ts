@@ -1,5 +1,7 @@
 export type SubagentStatus = 'pending' | 'running' | 'completed' | 'failed' | 'paused' | 'stopped'
 
+import type { SubagentTranscript } from './transcript'
+
 export type SubagentToolResultLike = {
   content?: unknown
   details?: unknown
@@ -23,6 +25,7 @@ export type SubagentChild = {
   lastActivityAt?: number
   error?: string
   output?: string
+  inlineTranscript?: SubagentTranscript
 }
 
 export type SubagentRun = {
@@ -37,6 +40,16 @@ export type SubagentRun = {
   background: boolean
   asyncDir?: string
   children: SubagentChild[]
+}
+
+export type SubagentNotificationDetails = {
+  id: string
+  description: string
+  status: string
+  outputFile?: string
+  error?: string
+  resultPreview?: string
+  others?: SubagentNotificationDetails[]
 }
 
 export type NormalizeSubagentExecutionInput = {

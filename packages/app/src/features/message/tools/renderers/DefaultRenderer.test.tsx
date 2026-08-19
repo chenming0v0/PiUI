@@ -34,12 +34,13 @@ function runningEditExecution(toolCallId = 'call-edit'): PiToolExecution {
   }
 }
 
-function renderDefault(execution: PiToolExecution, data: ExtractedToolData) {
+function renderDefault(execution: PiToolExecution, data: ExtractedToolData, showCompleteToolDetails = false) {
   return render(
     <DefaultRenderer
       execution={execution}
       partKey="p1"
       data={data}
+      showCompleteToolDetails={showCompleteToolDetails}
       onFullscreenChange={vi.fn()}
     />,
   )
@@ -56,6 +57,7 @@ describe('DefaultRenderer', () => {
     })
 
     expect(await screen.findByText('editing src/app.ts...')).toBeInTheDocument()
+    expect(screen.queryByText('defaultRenderer.input')).not.toBeInTheDocument()
   })
 
   it('prefers the persisted result output once the tool completes', async () => {
@@ -65,5 +67,30 @@ describe('DefaultRenderer', () => {
     })
     expect(await screen.findByText('final result')).toBeInTheDocument()
     expect(screen.queryByText('stale live text')).not.toBeInTheDocument()
+  })
+
+  it('shows complete input and output when a virtual child requests detailed tools', () => {
+    const execution: PiToolExecution = {
+      call: {
+        type: 'toolCall',
+        id: 'call-read',
+        name: 'read',
+        arguments: { path: 'src/app.ts', limit: 10 },
+      },
+      result: {
+        role: 'toolResult',
+        toolCallId: 'call-read',
+        toolName: 'read',
+        content: [{ type: 'text', text: 'file body' }],
+        isError: false,
+        timestamp: 2,
+      },
+    }
+
+    renderDefault(execution, { input: '{\n  "path": "src/app.ts",\n  "limit": 10\n}', output: 'file body' }, true)
+
+    expect(screen.getByText('defaultRenderer.input')).toBeInTheDocument()
+    expect(screen.getByText(/"limit": 10/)).toBeInTheDocument()
+    expect(screen.getByText('file body')).toBeInTheDocument()
   })
 })

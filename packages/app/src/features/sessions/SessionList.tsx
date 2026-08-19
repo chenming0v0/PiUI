@@ -12,6 +12,8 @@ import type { UiSession } from '../../types/session'
 import { startInternalDrag } from '../../lib/internalDragCore'
 import { pinnedSessionsStore, type PinnedSessionEntry } from '../../store/pinnedSessionsStore'
 import { usePiCapabilities } from '../../pi/capabilities'
+import { subagentStore } from '../../pi/subagents/store'
+import { useSubagentStoreVersion } from '../../pi/subagents/useSubagentRun'
 
 interface SessionListProps {
   sessions: UiSession[]
@@ -80,6 +82,14 @@ export function SessionList({
 }: SessionListProps) {
   const { t } = useTranslation(['commands', 'common', 'chat'])
   const { preferTouchUi } = useInputCapabilities()
+  const subagentStoreVersion = useSubagentStoreVersion()
+  const hasVirtualChildren = useCallback(
+    (sessionId: string) => {
+      void subagentStoreVersion
+      return subagentStore.getChildren(sessionId).length > 0
+    },
+    [subagentStoreVersion],
+  )
   const listRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const hasUnavailablePinned = unavailablePinnedEntries.length > 0
@@ -229,7 +239,10 @@ export function SessionList({
                           <SessionListItem
                             session={session}
                             isSelected={session.id === selectedId}
-                            onSelect={() => onSelect(session)}
+                            onSelect={() => {
+                              subagentStore.closeChild()
+                              onSelect(session)
+                            }}
                             onDelete={() => setDeleteConfirm({ isOpen: true, sessionId: session.id })}
                             onRename={newTitle => onRename(session.id, newTitle)}
                             preferTouchUi={preferTouchUi}
@@ -245,8 +258,8 @@ export function SessionList({
                                 : undefined
                             }
                           />
-                          {onSelectChildSession &&
-                            (expandedChildSessionIds?.has(session.id) || inlineChildSessions?.has(session.id)) && (
+                          {(onSelectChildSession || hasVirtualChildren(session.id)) &&
+                            (expandedChildSessionIds?.has(session.id) || inlineChildSessions?.has(session.id) || hasVirtualChildren(session.id)) && (
                               <SessionChildrenSlot
                                 parentSession={session}
                                 selectedSessionId={selectedId}
@@ -256,7 +269,7 @@ export function SessionList({
                                 }
                                 children={inlineChildSessions?.get(session.id)}
                                 childrenByParent={inlineChildSessions}
-                                onSelect={onSelectChildSession}
+                                onSelect={onSelectChildSession ?? onSelect}
                                 isEditMode={isEditMode}
                                 selectedSessionIds={selectedSessionIds}
                                 onToggleSessionSelection={onToggleSessionSelection}
@@ -285,7 +298,7 @@ export function SessionList({
               const inlineChildren = inlineChildSessions?.get(session.id)
               const hasInlineChildren = Boolean(inlineChildren && inlineChildren.length > 0)
               const shouldFetchAll = !hasInlineChildren && expandedChildSessionIds?.has(session.id)
-              const hasChildren = shouldFetchAll || hasInlineChildren
+              const hasChildren = shouldFetchAll || hasInlineChildren || hasVirtualChildren(session.id)
               const showPinnedDivider = pinnedDividerAfterIds?.has(session.id)
               const showUnavailableAfter = hasUnavailablePinned && index === lastAvailablePinnedIndex
               const isChecked = selectedSessionIds?.has(session.id) ?? false
@@ -301,7 +314,10 @@ export function SessionList({
                   <SessionListItem
                     session={session}
                     isSelected={session.id === selectedId}
-                    onSelect={() => onSelect(session)}
+                    onSelect={() => {
+                      subagentStore.closeChild()
+                      onSelect(session)
+                    }}
                     onDelete={() => setDeleteConfirm({ isOpen: true, sessionId: session.id })}
                     onRename={newTitle => onRename(session.id, newTitle)}
                     preferTouchUi={preferTouchUi}
@@ -315,14 +331,14 @@ export function SessionList({
                       onToggleSessionSelection ? options => onToggleSessionSelection(session.id, options) : undefined
                     }
                   />
-                  {hasChildren && onSelectChildSession && (
+                  {hasChildren && (onSelectChildSession || hasVirtualChildren(session.id)) && (
                     <SessionChildrenSlot
                       parentSession={session}
                       selectedSessionId={selectedId}
                       fetchAll={shouldFetchAll}
                       children={inlineChildren}
                       childrenByParent={inlineChildSessions}
-                      onSelect={onSelectChildSession}
+                      onSelect={onSelectChildSession ?? onSelect}
                       isEditMode={isEditMode}
                       selectedSessionIds={selectedSessionIds}
                       onToggleSessionSelection={onToggleSessionSelection}
@@ -385,6 +401,10 @@ export interface SessionListItemProps {
   /** 下一项也选中时，去掉下圆角 */
   checkedNext?: boolean
   onToggleCheck?: (options?: { shiftKey?: boolean }) => void
+  /** Optional status presentation for UI-only child sessions. */
+  statusOverride?: { dot: string; label: string; pulse: boolean }
+  /** UI-only rows cannot be pinned, renamed, or deleted. */
+  readOnly?: boolean
 }
 
 export function SessionListItem({
@@ -401,6 +421,8 @@ export function SessionListItem({
   checkedPrev = false,
   checkedNext = false,
   onToggleCheck,
+  statusOverride,
+  readOnly = false,
 }: SessionListItemProps) {
   const { t } = useTranslation(['commands', 'common', 'chat'])
   const { sessionRename: canRename, sessionDelete: canDelete } = usePiCapabilities()
@@ -413,7 +435,7 @@ export function SessionListItem({
 
   // 活跃状态标记
   const activeEntry = useSessionActiveEntry(session.id)
-  const activeStatus = activeEntry
+  const activeStatus = statusOverride ?? (activeEntry
     ? activeEntry.pendingAction?.type === 'permission'
       ? { dot: 'bg-warning-100', label: t('chat:activeSession.awaitingPermission'), pulse: false }
       : activeEntry.pendingAction?.type === 'question'
@@ -421,7 +443,7 @@ export function SessionListItem({
         : activeEntry.status.type === 'retry'
           ? { dot: 'bg-warning-100', label: t('chat:activeSession.retrying'), pulse: false }
           : { dot: 'bg-success-100', label: t('chat:activeSession.working'), pulse: true }
-    : null
+    : null)
   const hasUnreadCompletedNotification = useHasUnreadCompletedNotification(session.id)
   const itemRef = useRef<HTMLDivElement>(null)
   const isCompact = density === 'compact'
@@ -702,7 +724,7 @@ export function SessionListItem({
         </button>
 
         {/* 操作按钮 — 管理模式下隐藏，避免和点选冲突 */}
-        {!isEditMode && (
+        {!isEditMode && !readOnly && (
           <div
             className={`absolute right-2 z-10 shrink-0 flex items-center gap-0.5 transition-opacity duration-150 ${
               actionsVisible
@@ -862,7 +884,7 @@ export function SessionListItem({
       </button>
 
       {/* Actions: hover on desktop, long-press on mobile — 管理模式下隐藏 */}
-      {!isEditMode && (
+      {!isEditMode && !readOnly && (
         <div
           className={`absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 transition-all duration-200 z-10 ${
             actionsVisible
