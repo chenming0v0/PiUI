@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PiTimelineItem } from '../../pi/domain'
 import type { SubagentTranscriptSnapshot } from '../../pi/subagents/store'
 import type { SubagentChild } from '../../pi/subagents/types'
-import { findSubagentExecution, resolveSubagentChatView } from './subagentChatView'
+import { findSubagentExecution, findSubagentExecutions, resolveSubagentChatView } from './subagentChatView'
 
 const child: SubagentChild = {
   id: 'run-1:0',
@@ -53,6 +53,25 @@ describe('resolveSubagentChatView', () => {
     expect(view.items.map(item => item.kind)).toEqual(['user_message', 'assistant_message'])
   })
 
+  it('keeps a URL-selected child in a read-only virtual view while its run hydrates', () => {
+    const view = resolveSubagentChatView({
+      parentSessionId: 'parent-1',
+      parentMountKey: 'parent-1',
+      parentItems: [],
+      parentIsStreaming: false,
+      parentHasMoreHistory: false,
+      childId: 'run-2:0',
+    })
+
+    expect(view).toMatchObject({
+      mode: 'subagent',
+      sessionId: 'virtual-subagent:run-2:0',
+      composerSessionId: 'parent-1',
+      isStreaming: true,
+      readOnly: true,
+    })
+    expect(view.items).toEqual([])
+  })
   it('keeps the normal parent conversation contract when no child is open', () => {
     const parentItems = [{ kind: 'unknown', entryId: 'parent-item' }] as PiTimelineItem[]
     const view = resolveSubagentChatView({
@@ -105,5 +124,35 @@ describe('resolveSubagentChatView', () => {
       call: expect.objectContaining({ id: 'call-1', name: 'subagent_consult' }),
       result: toolResult,
     })
+  })
+
+  it('collects subagent executions so a URL target can hydrate after refresh', () => {
+    const parentItems = [
+      {
+        kind: 'assistant_message',
+        entryId: 'assistant-1',
+        timestamp: 1,
+        blocks: [
+          { type: 'toolCall', id: 'call-read', name: 'read', arguments: { path: 'README.md' } },
+          { type: 'toolCall', id: 'call-child', name: 'subagent', arguments: { agent: 'explorer' } },
+          { type: 'toolCall', id: 'call-status', name: 'subagent_wait', arguments: { id: 'run-1' } },
+        ],
+        toolResults: {
+          'call-child': { toolCallId: 'call-child' },
+          'call-status': { toolCallId: 'call-status' },
+        },
+      },
+    ] as unknown as PiTimelineItem[]
+
+    expect(findSubagentExecutions(parentItems)).toEqual([
+      {
+        call: expect.objectContaining({ id: 'call-child', name: 'subagent' }),
+        result: { toolCallId: 'call-child' },
+      },
+      {
+        call: expect.objectContaining({ id: 'call-status', name: 'subagent_wait' }),
+        result: { toolCallId: 'call-status' },
+      },
+    ])
   })
 })

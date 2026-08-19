@@ -169,3 +169,34 @@ describe('ToolPartView running duration', () => {
     expect(screen.queryByText('Subagent')).not.toBeInTheDocument()
   })
 })
+
+describe('ToolPartView subagent labels', () => {
+  it('labels a real child execution Task and management actions by their action', () => {
+    const execution = (args: Record<string, unknown>, id: string): PiToolExecution => ({
+      call: { type: 'toolCall', id, name: 'subagent', arguments: args },
+      result: {
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: 'subagent',
+        timestamp: 1,
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false,
+      },
+    })
+
+    const { rerender } = render(
+      <ToolPartView execution={execution({ agent: 'scout', task: 'Recon' }, 'call-exec')} partKey="tool-exec" />,
+    )
+    expect(screen.getByText('Task')).toBeInTheDocument()
+
+    rerender(<ToolPartView execution={execution({ action: 'list' }, 'call-list')} partKey="tool-list" />)
+    expect(screen.getByText('Subagent list')).toBeInTheDocument()
+    expect(screen.queryByText('Task')).not.toBeInTheDocument()
+
+    rerender(
+      <ToolPartView execution={execution({ action: 'status', id: 'root-run' }, 'call-status')} partKey="tool-status" />,
+    )
+    expect(screen.getByText('Subagent status')).toBeInTheDocument()
+    expect(screen.queryByText('Task')).not.toBeInTheDocument()
+  })
+})

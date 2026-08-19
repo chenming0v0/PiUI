@@ -34,6 +34,17 @@ export function isSubagentToolName(name: string): boolean {
   return SUBAGENT_TOOL_NAMES.has(normalizeSubagentToolName(name))
 }
 
+/**
+ * Nico `pi-subagents` reuses one `subagent` tool for child execution and for
+ * management/control actions (`list`, `status`, `stop`, `interrupt`, `steer`,
+ * `resume`, `watchdog.*`, `mission.*`, `schedule.*`, ...). A management call
+ * never starts a child and never owns a child transcript, so normalization and
+ * rendering must agree on this single classifier.
+ */
+export function isSubagentManagementExecution(toolName: string, argumentsValue: unknown): boolean {
+  return isManagementExecution(normalizeSubagentToolName(toolName), record(argumentsValue))
+}
+
 export function normalizeSubagentExecution(input: NormalizeSubagentExecutionInput): SubagentRun | null {
   const toolName = normalizeSubagentToolName(input.toolName)
   if (!isSubagentToolName(toolName)) return null
@@ -68,6 +79,7 @@ export function normalizeSubagentExecution(input: NormalizeSubagentExecutionInpu
     mode.toLowerCase().includes('workflow') || details.workflowScript !== undefined || details.workflow !== undefined
   const resultText = toolResultText(result)
   const explicitStatus = normalizedStatus(firstString(details.state, details.status))
+  const runError = firstString(details.error, details.errorMessage)
 
   const resultChildren = array(details.results).map((value, index) =>
     childFromRecord({
@@ -135,6 +147,7 @@ export function normalizeSubagentExecution(input: NormalizeSubagentExecutionInpu
     management,
     background,
     asyncDir,
+    ...(runError ? { error: runError } : {}),
     children,
   }
 }
@@ -150,11 +163,16 @@ export function mergeSubagentStatus(run: SubagentRun, rawStatus: unknown): Subag
   const status = record(rawStatus)
   const asyncDir = firstString(status.asyncDir, run.asyncDir)
   const childRecords = [...array(status.steps), ...array(status.children), ...array(status.results)]
+  // The run id already stored in the UI stays the identity base so a child card
+  // keeps its React key, transcript cache and disclosure state even when Nico
+  // publishes the child's own run id later.
+  const controlRunId = firstString(status.runId, status.asyncId)
   const statusChildren = childRecords.map((value, index) =>
     childFromRecord({
       value,
       index,
-      runId: firstString(status.runId, status.asyncId, run.id) ?? run.id,
+      runId: run.id,
+      controlRunId,
       input: {
         toolName: run.toolName,
         toolCallId: run.toolCallId,
@@ -168,12 +186,18 @@ export function mergeSubagentStatus(run: SubagentRun, rawStatus: unknown): Subag
   )
   const children = mergeChildren([...run.children, ...statusChildren])
   const explicitStatus = normalizedStatus(firstString(status.state, status.status))
+  const statusError = firstString(status.error)
+  // A workflow can fail before any step exists; that root error is the only
+  // failure evidence Nico publishes, so it must survive every later poll until
+  // the run explicitly reports success again.
+  const error = statusError ?? (explicitStatus === 'completed' ? undefined : run.error)
 
   return {
     ...run,
     asyncDir,
     background: true,
     status: explicitStatus ?? runStatus(children, undefined, run.management),
+    ...(error ? { error } : {}),
     children,
   }
 }
@@ -181,7 +205,10 @@ export function mergeSubagentStatus(run: SubagentRun, rawStatus: unknown): Subag
 type ChildInput = {
   value: unknown
   index: number
+  /** Stable UI identity base — the run id the card was first created with. */
   runId: string
+  /** Nico control identity for this run when it differs from the UI base. */
+  controlRunId?: string
   input: NormalizeSubagentExecutionInput
   args: Record<string, unknown>
   asyncDir?: string
@@ -235,10 +262,7 @@ function consultChildFromDetails(
   return mergedTranscript.records.length > 0 ? { ...normalized, inlineTranscript: mergedTranscript } : normalized
 }
 
-function mergeInlineTranscripts(
-  first: SubagentTranscript,
-  second: SubagentTranscript | undefined,
-): SubagentTranscript {
+function mergeInlineTranscripts(first: SubagentTranscript, second: SubagentTranscript | undefined): SubagentTranscript {
   if (!second || second.records.length === 0) return first
   const records = [...first.records]
   const keys = new Set(records.map(inlineTranscriptRecordKey))
@@ -330,17 +354,23 @@ function childFromRecord(options: ChildInput): SubagentChild {
   const progress = record(value.progress)
   const artifactPaths = record(value.artifactPaths)
   const index = integer(value.index) ?? options.index
-  const childRunId = firstString(value.runId, value.id, options.runId) ?? options.runId
+  const childRunId = firstString(value.runId, value.id, options.controlRunId, options.runId) ?? options.runId
   const agent =
     firstString(value.agent, value.name, value.displayName, options.args.agent, options.args.subagent_type) ??
     'subagent'
   const title = firstString(value.task, value.description, value.label, value.title) ?? executionTitle(options.args)
-  const output = firstString(value.finalOutput, value.output, value.summary, value.result, options.resultText)
+  const explicitOutput = firstString(value.finalOutput, value.output, value.summary, value.result)
+  // The parent tool result of an async launch is an acknowledgement
+  // (`Async workflow [id] ...`), not the child's answer. Only a terminal
+  // execution result may be adopted as the child's output.
+  const output = explicitOutput ?? (options.terminalResult ? options.resultText : undefined)
   const error = firstString(value.error, value.errorMessage)
   const inlineTranscript = Array.isArray(value.messages) ? parseSubagentMessages(value.messages) : undefined
 
   return {
-    id: `${childRunId}:${index}`,
+    // `id` is UI identity (React key, transcript cache, sidebar selection);
+    // `runId` is Nico's control identity for status/steer/stop/resume.
+    id: `${options.runId}:${index}`,
     runId: childRunId,
     toolCallId: options.input.toolCallId,
     parentSessionId: options.input.parentSessionId,
@@ -413,7 +443,9 @@ function completionRecords(
 function mergeChildren(children: SubagentChild[]): SubagentChild[] {
   const byKey = new Map<string, SubagentChild>()
   for (const child of children) {
-    const key = `${child.index}:${child.agent}`
+    // Stable identity, never the agent label: a workflow step can start as a
+    // placeholder agent and resolve to the real child later.
+    const key = child.id || `${child.index}`
     const previous = byKey.get(key)
     byKey.set(key, previous ? mergeChild(previous, child) : child)
   }

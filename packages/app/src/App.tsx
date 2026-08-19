@@ -40,6 +40,11 @@ import { ProviderAuthDialogHost } from './features/settings/ProviderAuthDialogHo
 import { trackPiSession } from './pi/piSessionIndex'
 import { piEventStream } from './pi/eventStream.js'
 import { useSessionContext } from './contexts/useSessionContext'
+import { SessionNavigationContext, type SessionNavigationContextValue } from './contexts/SessionNavigationContext'
+import { openSubagentChild } from './pi/subagents/navigation'
+import { subagentStore } from './pi/subagents/store'
+import { useSubagentStoreVersion } from './pi/subagents/useSubagentRun'
+import type { SubagentChild } from './pi/subagents/types'
 import { useCloseServiceDialog } from './hooks/useCloseServiceDialog'
 
 const SettingsDialog = lazy(() =>
@@ -61,7 +66,9 @@ function App() {
   const {
     sessionId: routeSessionId,
     directory: routeDirectory,
+    subagentId: routeSubagentId,
     navigateToSession: navigateRouteToSession,
+    navigateToSubagent: navigateRouteToSubagent,
     navigateHome: navigateRouteHome,
     replaceSession,
   } = router
@@ -77,8 +84,13 @@ function App() {
   const paneLayout = usePaneLayout()
   const focusedController = usePaneController(paneLayout.focusedPaneId)
   const paneControllers = usePaneControllers()
+  const subagentStoreVersion = useSubagentStoreVersion()
   const syncingFromRouteRef = useRef(false)
   const lastRouteSessionIdRef = useRef<string | null | undefined>(undefined)
+  const lastObservedSubagentRouteKeyRef = useRef<string | undefined>(undefined)
+  const lastFocusedPaneIdRef = useRef<string | null>(null)
+  const subagentRouteOwnerPaneIdRef = useRef<string | null>(null)
+  const knownPaneIdsRef = useRef(new Set(paneLayoutStore.allLeaves().map(leaf => leaf.id)))
   // 当 currentDirectory 为 undefined 时表示全局模式，
   // 不应 fallback 到 session 自身的 directory，否则 replaceSession 会把 dir 参数写回 URL
   const focusedRouteDirectory =
@@ -138,7 +150,8 @@ function App() {
   // Runtime replacement (fork/new/import): panes follow the new session id
   useEffect(() => {
     const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ sourceSessionId?: string; targetSessionId?: string; targetCwd?: string }>).detail
+      const detail = (event as CustomEvent<{ sourceSessionId?: string; targetSessionId?: string; targetCwd?: string }>)
+        .detail
       if (!detail?.sourceSessionId || !detail.targetSessionId) return
       paneLayoutStore.remapSession(detail.sourceSessionId, detail.targetSessionId)
       if (routeSessionId === detail.sourceSessionId) {
@@ -157,38 +170,125 @@ function App() {
     syncingFromRouteRef.current = true
     paneLayoutStore.setFocusedSession(routeSessionId)
   }, [routeSessionId])
+  useEffect(() => {
+    const currentPaneIds = new Set(paneLayoutStore.allLeaves().map(leaf => leaf.id))
+    for (const paneId of knownPaneIdsRef.current) {
+      if (!currentPaneIds.has(paneId)) subagentStore.closeChild(paneId)
+    }
+    knownPaneIdsRef.current = currentPaneIds
+  }, [paneLayout.root])
 
-  // focused pane session -> URL（路由只反映当前 focused pane）
+  const focusedPaneId = paneLayout.focusedPaneId ?? paneLayoutStore.getFocusedPaneId()
+  const subagentRouteKey = `${routeSessionId ?? ''}\u0000${routeSubagentId ?? ''}`
+  // URL and focused panes are two views of the same navigation target. The URL
+  // belongs to the pane that last wrote it; focusing another pane publishes that
+  // pane's own target instead of copying the old pane's child into it.
+  useEffect(() => {
+    const paneId = focusedPaneId
+    if (!paneId) return
+
+    const focusChanged = lastFocusedPaneIdRef.current !== paneId
+    const routeChanged = lastObservedSubagentRouteKeyRef.current !== subagentRouteKey
+    const routeBelongsToFocusedPane = subagentRouteOwnerPaneIdRef.current === paneId
+    const shouldHydrateRoute =
+      lastFocusedPaneIdRef.current === null || (routeChanged && (!focusChanged || routeBelongsToFocusedPane))
+
+    if (shouldHydrateRoute) {
+      if (routeSessionId && routeSubagentId) {
+        const current = subagentStore.getOpenedTarget(paneId)
+        if (current?.childId !== routeSubagentId || current.parentSessionId !== routeSessionId) {
+          subagentStore.openChild(routeSubagentId, routeSessionId, paneId)
+        }
+      } else if (subagentStore.getOpenedChildId(paneId) !== null) {
+        subagentStore.closeChild(paneId)
+      }
+      subagentRouteOwnerPaneIdRef.current = paneId
+    }
+
+    lastFocusedPaneIdRef.current = paneId
+    lastObservedSubagentRouteKeyRef.current = subagentRouteKey
+  }, [focusedPaneId, routeSessionId, routeSubagentId, subagentRouteKey])
+
+  const focusedSubagentTarget = useMemo(() => {
+    void subagentStoreVersion
+    const target = focusedPaneId ? subagentStore.getOpenedTarget(focusedPaneId) : undefined
+    return target?.parentSessionId === paneLayout.focusedSessionId ? target : undefined
+  }, [focusedPaneId, paneLayout.focusedSessionId, subagentStoreVersion])
+  const focusedSubagentId = focusedSubagentTarget?.childId ?? null
+
+  // focused pane session/child target -> URL (the route reflects the focused pane)
   useEffect(() => {
     if (syncingFromRouteRef.current) {
       syncingFromRouteRef.current = false
       return
     }
     if (paneLayoutStore.getFocusedSessionId() !== paneLayout.focusedSessionId) return
-    if (paneLayout.focusedSessionId === routeSessionId && isSameDirectory(routeDirectory, focusedRouteDirectory)) return
-    replaceSession(paneLayout.focusedSessionId, focusedRouteDirectory)
+
+    const routeBelongsToFocusedPane = subagentRouteOwnerPaneIdRef.current === focusedPaneId
+    const targetMatchesRoute = routeSessionId === paneLayout.focusedSessionId && routeSubagentId === focusedSubagentId
+    if (routeBelongsToFocusedPane && !targetMatchesRoute) return
+
+    if (
+      paneLayout.focusedSessionId === routeSessionId &&
+      isSameDirectory(routeDirectory, focusedRouteDirectory) &&
+      routeSubagentId === focusedSubagentId
+    )
+      return
+
+    subagentRouteOwnerPaneIdRef.current = focusedPaneId
+    replaceSession(paneLayout.focusedSessionId, focusedRouteDirectory, focusedSubagentId)
   }, [
-    paneLayout.focusedPaneId,
+    focusedPaneId,
     paneLayout.focusedSessionId,
     routeSessionId,
     routeDirectory,
+    routeSubagentId,
     replaceSession,
     focusedRouteDirectory,
+    focusedSubagentId,
   ])
 
   const navigatePaneToSession = useCallback(
     (paneId: string, sessionId: string, directory?: string) => {
+      subagentStore.closeChild(paneId)
       paneLayoutStore.focusPane(paneId)
       paneLayoutStore.setPaneSession(paneId, sessionId)
+      subagentRouteOwnerPaneIdRef.current = paneId
       navigateRouteToSession(sessionId, directory)
     },
     [navigateRouteToSession],
   )
+  const navigatePaneToSubagent = useCallback(
+    (paneId: string, parentSessionId: string, childId: string, directory?: string) => {
+      paneLayoutStore.focusPane(paneId)
+      paneLayoutStore.setPaneSession(paneId, parentSessionId)
+      subagentStore.openChild(childId, parentSessionId, paneId)
+      subagentRouteOwnerPaneIdRef.current = paneId
+      navigateRouteToSubagent(parentSessionId, childId, directory)
+    },
+    [navigateRouteToSubagent],
+  )
+
+  const clearPaneSubagent = useCallback(
+    (paneId: string) => {
+      subagentStore.closeChild(paneId)
+      paneLayoutStore.focusPane(paneId)
+      const paneSessionId = paneLayoutStore.findLeaf(paneId)?.sessionId ?? null
+      const paneDirectory = paneSessionId
+        ? sessions.find(session => session.id === paneSessionId)?.directory
+        : undefined
+      subagentRouteOwnerPaneIdRef.current = paneId
+      replaceSession(paneSessionId, paneDirectory, null)
+    },
+    [replaceSession, sessions],
+  )
 
   const navigatePaneHome = useCallback(
     (paneId: string) => {
+      subagentStore.closeChild(paneId)
       paneLayoutStore.focusPane(paneId)
       paneLayoutStore.setPaneSession(paneId, null)
+      subagentRouteOwnerPaneIdRef.current = paneId
       navigateRouteHome()
     },
     [navigateRouteHome],
@@ -227,6 +327,51 @@ function App() {
     if (paneId) paneLayoutStore.splitPane(paneId, 'horizontal')
   }, [paneLayout.focusedPaneId])
 
+  const appNavigationCtx = useMemo<SessionNavigationContextValue>(
+    () => ({
+      navigateToSession: (sessionId, directory) => {
+        if (focusedPaneId) navigatePaneToSession(focusedPaneId, sessionId, directory)
+      },
+      currentSessionId: paneLayout.focusedSessionId,
+      currentDirectory: focusedRouteDirectory ?? currentDirectory ?? undefined,
+      paneId: focusedPaneId ?? undefined,
+      sessions,
+      openSubagentChild: (child: SubagentChild) => {
+        if (!focusedPaneId) return
+        const parent = sessions.find(session => session.id === child.parentSessionId) ?? {
+          id: child.parentSessionId,
+          directory: routeDirectory ?? currentDirectory ?? '',
+          title: '',
+          createdAt: 0,
+          updatedAt: 0,
+        }
+        if (!parent.id) return
+        openSubagentChild({
+          child,
+          parentSession: parent,
+          sessions,
+          paneId: focusedPaneId,
+          navigateToSession: (sessionId, directory) => navigatePaneToSession(focusedPaneId, sessionId, directory),
+          navigateToSubagent: (parentSessionId, childId, directory) =>
+            navigatePaneToSubagent(focusedPaneId, parentSessionId, childId, directory),
+        })
+      },
+      closeSubagentChild: () => {
+        if (focusedPaneId) clearPaneSubagent(focusedPaneId)
+      },
+    }),
+    [
+      clearPaneSubagent,
+      currentDirectory,
+      focusedPaneId,
+      focusedRouteDirectory,
+      navigatePaneToSession,
+      navigatePaneToSubagent,
+      paneLayout.focusedSessionId,
+      routeDirectory,
+      sessions,
+    ],
+  )
   const isMobilePanelLayout = chatViewport.interaction.sidebarBehavior === 'overlay'
   const mobileLeftPanelWidth = chatViewport.layout.sidebar.overlayWidth
   const mobilePageWidth = Math.max(1, chatViewport.layout.viewportWidth)
@@ -325,7 +470,8 @@ function App() {
     const scrollLeft = pager.scrollLeft
 
     // -1 (滑向左栏) 到 0 (对话页) 到 1 (滑向右栏)
-    const rawProgress = (scrollLeft - mobileChatScrollLeft) / (scrollLeft < mobileChatScrollLeft ? mobileLeftPanelWidth : mobilePageWidth)
+    const rawProgress =
+      (scrollLeft - mobileChatScrollLeft) / (scrollLeft < mobileChatScrollLeft ? mobileLeftPanelWidth : mobilePageWidth)
     const progress = Math.max(-1, Math.min(1, rawProgress))
     const absProgress = Math.abs(progress)
     const rightProgress = Math.max(0, progress)
@@ -485,7 +631,14 @@ function App() {
     if (sidebarExpanded) setSidebarExpanded(false)
     scrollMobilePagerTo('right')
     layoutStore.openRightPanel()
-  }, [ensureMobileRightPanelRendered, isMobilePanelLayout, rightPanelOpen, scrollMobilePagerTo, setSidebarExpanded, sidebarExpanded])
+  }, [
+    ensureMobileRightPanelRendered,
+    isMobilePanelLayout,
+    rightPanelOpen,
+    scrollMobilePagerTo,
+    setSidebarExpanded,
+    sidebarExpanded,
+  ])
 
   // Pi 全局模式：无 currentDirectory 时使用 pane 对应 session 的真实目录
   // 空目录时 resolveWorkspacePath 会落到 server 默认 workspace，FileExplorer 仍可 list
@@ -525,10 +678,14 @@ function App() {
         onTogglePaneFullscreen={paneLayout.isSplit ? handleToggleFocusedPaneFullscreen : undefined}
         showSidebarButton={chatViewport.interaction.sidebarBehavior === 'overlay'}
         navigatePaneToSession={navigatePaneToSession}
+        navigatePaneToSubagent={navigatePaneToSubagent}
+        clearPaneSubagent={clearPaneSubagent}
       />
     ),
     [
       navigatePaneToSession,
+      navigatePaneToSubagent,
+      clearPaneSubagent,
       handleNewSession,
       handleOpenSidebar,
       openSettings,
@@ -574,9 +731,7 @@ function App() {
       focusInput: () => {
         // 优先聚焦 focused pane 的输入框（分屏时多个输入框）
         const pid = paneLayout.focusedPaneId ?? paneLayoutStore.getFocusedPaneId()
-        const root = pid
-          ? document.querySelector<HTMLElement>(`[data-pane-id="${pid}"]`)
-          : document
+        const root = pid ? document.querySelector<HTMLElement>(`[data-pane-id="${pid}"]`) : document
         const input = (root ?? document).querySelector<HTMLTextAreaElement>('[data-input-box] textarea')
         input?.focus()
       },
@@ -584,12 +739,12 @@ function App() {
       archiveSession: capabilities.sessionArchive ? () => focusedController?.archiveSession() : undefined,
       previousSession: () => focusedController?.previousSession(),
       nextSession: () => focusedController?.nextSession(),
-       toggleTerminal: () => {
-         layoutStore.toggleBottomPanel()
-       },
-       newTerminal: () => {
-         window.dispatchEvent(new Event('piui:new-terminal'))
-       },
+      toggleTerminal: () => {
+        layoutStore.toggleBottomPanel()
+      },
+      newTerminal: () => {
+        window.dispatchEvent(new Event('piui:new-terminal'))
+      },
       selectModel: () => focusedController?.openModelSelector(),
       toggleAgent: () => focusedController?.toggleAgent(),
       cancelMessage: () => focusedController?.cancelMessage(),
@@ -713,14 +868,18 @@ function App() {
         shortcut: getShortcut('newSession'),
         action: () => focusedController?.newSession(),
       },
-      ...(capabilities.sessionArchive ? [{
-        id: 'archiveSession',
-        label: t('commands:archiveSession'),
-        description: t('commands:archiveSessionDesc'),
-        category: t('commands:categories.session'),
-        shortcut: getShortcut('archiveSession'),
-        action: () => focusedController?.archiveSession(),
-      }] : []),
+      ...(capabilities.sessionArchive
+        ? [
+            {
+              id: 'archiveSession',
+              label: t('commands:archiveSession'),
+              description: t('commands:archiveSessionDesc'),
+              category: t('commands:categories.session'),
+              shortcut: getShortcut('archiveSession'),
+              action: () => focusedController?.archiveSession(),
+            },
+          ]
+        : []),
       {
         id: 'previousSession',
         label: t('commands:previousSession'),
@@ -864,80 +1023,160 @@ function App() {
     capabilities.sessionArchive,
   ])
 
-
   return (
-    <div className="relative flex h-full flex-col bg-bg-100 overflow-hidden">
-      <DesktopTitlebar />
-      <InternalDragLayer />
-      <ChatViewportProvider value={chatViewport}>
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          {isMobilePanelLayout ? (
-            <>
-              <div
-                ref={mobilePagerRef}
-                className="mobile-chat-pager absolute inset-x-0 top-0 -bottom-4 flex overflow-x-auto overflow-y-hidden bg-bg-100 pb-4"
-                style={{
-                  scrollSnapType: 'x mandatory',
-                  overscrollBehaviorX: 'contain',
-                  scrollbarWidth: 'none',
-                  WebkitOverflowScrolling: 'touch',
-                  perspective: '1200px',
-                  perspectiveOrigin: '50% 50%',
-                }}
-                onScroll={handleMobilePagerScroll}
-                onTouchStart={handleMobilePagerInteractionStart}
-                onTouchEnd={handleMobilePagerInteractionEnd}
-                onTouchCancel={handleMobilePagerInteractionEnd}
-              >
-                <section
-                  className="h-full shrink-0 overflow-hidden bg-bg-100"
-                  aria-hidden={mobileActivePage !== 'left'}
-                  inert={mobileActivePage !== 'left'}
+    <SessionNavigationContext.Provider value={appNavigationCtx}>
+      <div className="relative flex h-full flex-col bg-bg-100 overflow-hidden">
+        <DesktopTitlebar />
+        <InternalDragLayer />
+        <ChatViewportProvider value={chatViewport}>
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            {isMobilePanelLayout ? (
+              <>
+                <div
+                  ref={mobilePagerRef}
+                  className="mobile-chat-pager absolute inset-x-0 top-0 -bottom-4 flex overflow-x-auto overflow-y-hidden bg-bg-100 pb-4"
                   style={{
-                    width: `${mobileLeftPanelWidth}px`,
-                    flexBasis: `${mobileLeftPanelWidth}px`,
-                    scrollSnapAlign: 'start',
-                    scrollSnapStop: 'always',
+                    scrollSnapType: 'x mandatory',
+                    overscrollBehaviorX: 'contain',
+                    scrollbarWidth: 'none',
+                    WebkitOverflowScrolling: 'touch',
+                    perspective: '1200px',
+                    perspectiveOrigin: '50% 50%',
                   }}
+                  onScroll={handleMobilePagerScroll}
+                  onTouchStart={handleMobilePagerInteractionStart}
+                  onTouchEnd={handleMobilePagerInteractionEnd}
+                  onTouchCancel={handleMobilePagerInteractionEnd}
                 >
-                  <Sidebar
-                    isOpen={sidebarExpanded}
-                    selectedSessionId={paneLayout.focusedSessionId}
-                    onSelectSession={handleSelectSession}
-                    onNewSession={handleNewSession}
-                    onOpen={handleOpenSidebar}
-                    onClose={handleCloseSidebar}
-                    contextLimit={focusedController?.contextLimit}
-                    onOpenSettings={openSettings}
-                    projectDialogOpen={projectDialogOpen}
-                    onProjectDialogClose={closeProjectDialog}
-                    mobileInline
-                  />
-                </section>
-
-                <section
-                  ref={surfaceRef}
-                  className="relative h-full shrink-0 overflow-visible bg-bg-100"
-                  style={{
-                    width: `${mobilePageWidth}px`,
-                    flexBasis: `${mobilePageWidth}px`,
-                    scrollSnapAlign: 'start',
-                    scrollSnapStop: 'always',
-                  }}
-                >
-                  <div
-                    className="absolute inset-y-0 -left-4 -right-4 z-10 flex flex-col overflow-hidden bg-bg-100 rounded-xl shadow-[0_0_24px_hsl(var(--always-black)/0.15)] [contain:layout_paint]"
-                    aria-hidden={mobileActivePage !== 'chat'}
-                    inert={mobileActivePage !== 'chat'}
+                  <section
+                    className="h-full shrink-0 overflow-hidden bg-bg-100"
+                    aria-hidden={mobileActivePage !== 'left'}
+                    inert={mobileActivePage !== 'left'}
                     style={{
-                      transform: 'translate3d(var(--mobile-chat-offset-x, 0px), 0, 0) rotateY(var(--mobile-chat-rotate-y, 0deg)) scale(var(--mobile-chat-scale, 1))',
-                      transformOrigin: 'var(--mobile-chat-transform-origin, 50% 50%)',
-                      transformStyle: 'preserve-3d',
-                      backfaceVisibility: 'hidden',
-                      willChange: 'transform',
+                      width: `${mobileLeftPanelWidth}px`,
+                      flexBasis: `${mobileLeftPanelWidth}px`,
+                      scrollSnapAlign: 'start',
+                      scrollSnapStop: 'always',
                     }}
                   >
-                    <div className={`flex-1 min-h-0 px-4 ${paneLayout.isSplit && !paneLayout.fullscreenPaneId ? 'py-2' : ''}`}>
+                    <Sidebar
+                      isOpen={sidebarExpanded}
+                      selectedSessionId={paneLayout.focusedSessionId}
+                      onSelectSession={handleSelectSession}
+                      onNewSession={handleNewSession}
+                      onOpen={handleOpenSidebar}
+                      onClose={handleCloseSidebar}
+                      contextLimit={focusedController?.contextLimit}
+                      onOpenSettings={openSettings}
+                      projectDialogOpen={projectDialogOpen}
+                      onProjectDialogClose={closeProjectDialog}
+                      mobileInline
+                    />
+                  </section>
+
+                  <section
+                    ref={surfaceRef}
+                    className="relative h-full shrink-0 overflow-visible bg-bg-100"
+                    style={{
+                      width: `${mobilePageWidth}px`,
+                      flexBasis: `${mobilePageWidth}px`,
+                      scrollSnapAlign: 'start',
+                      scrollSnapStop: 'always',
+                    }}
+                  >
+                    <div
+                      className="absolute inset-y-0 -left-4 -right-4 z-10 flex flex-col overflow-hidden bg-bg-100 rounded-xl shadow-[0_0_24px_hsl(var(--always-black)/0.15)] [contain:layout_paint]"
+                      aria-hidden={mobileActivePage !== 'chat'}
+                      inert={mobileActivePage !== 'chat'}
+                      style={{
+                        transform:
+                          'translate3d(var(--mobile-chat-offset-x, 0px), 0, 0) rotateY(var(--mobile-chat-rotate-y, 0deg)) scale(var(--mobile-chat-scale, 1))',
+                        transformOrigin: 'var(--mobile-chat-transform-origin, 50% 50%)',
+                        transformStyle: 'preserve-3d',
+                        backfaceVisibility: 'hidden',
+                        willChange: 'transform',
+                      }}
+                    >
+                      <div
+                        className={`flex-1 min-h-0 px-4 ${paneLayout.isSplit && !paneLayout.fullscreenPaneId ? 'py-2' : ''}`}
+                      >
+                        <SplitContainer
+                          node={paneLayout.root}
+                          renderLeaf={renderPaneLeaf}
+                          fullscreenPaneId={paneLayout.fullscreenPaneId}
+                        />
+                      </div>
+
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 z-[80] rounded-xl border-x border-border-200/50"
+                      />
+                    </div>
+
+                    {sidebarExpanded && (
+                      <button
+                        type="button"
+                        aria-label={t('chat:sidebar.collapseSidebar')}
+                        className="absolute inset-0 z-[70] cursor-default bg-transparent [touch-action:pan-x]"
+                        onClick={handleCloseSidebar}
+                      />
+                    )}
+                  </section>
+
+                  <section
+                    className="h-full shrink-0 overflow-hidden bg-bg-100"
+                    aria-hidden={mobileActivePage !== 'right'}
+                    inert={mobileActivePage !== 'right'}
+                    style={{
+                      width: `${mobilePageWidth}px`,
+                      flexBasis: `${mobilePageWidth}px`,
+                      scrollSnapAlign: 'start',
+                      scrollSnapStop: 'always',
+                    }}
+                  >
+                    <RightPanel
+                      directory={focusedDirectory}
+                      sessionId={paneLayout.focusedSessionId}
+                      inline
+                      renderPanelContent={rightPanelOpen || shouldRenderMobileRightPanel}
+                      onNavigateSession={handleSelectSession}
+                      onNewChat={handleNewSession}
+                    />
+                  </section>
+                </div>
+
+                <BottomPanel
+                  directory={focusedDirectory}
+                  onNavigateSession={handleSelectSession}
+                  onNewChat={handleNewSession}
+                />
+              </>
+            ) : (
+              <>
+                <Sidebar
+                  isOpen={sidebarExpanded}
+                  selectedSessionId={paneLayout.focusedSessionId}
+                  onSelectSession={handleSelectSession}
+                  onNewSession={handleNewSession}
+                  onOpen={handleOpenSidebar}
+                  onClose={handleCloseSidebar}
+                  contextLimit={focusedController?.contextLimit}
+                  onOpenSettings={openSettings}
+                  projectDialogOpen={projectDialogOpen}
+                  onProjectDialogClose={closeProjectDialog}
+                />
+
+                <div className="flex-1 flex min-w-0 h-full overflow-hidden">
+                  <div
+                    ref={surfaceRef}
+                    className="flex-1 flex flex-col min-w-0 overflow-hidden"
+                    style={{ minWidth: `${CHAT_SURFACE_MIN_WIDTH}px` }}
+                  >
+                    <div
+                      className={
+                        paneLayout.isSplit && !paneLayout.fullscreenPaneId ? 'flex-1 min-h-0 p-2' : 'flex-1 min-h-0'
+                      }
+                    >
                       <SplitContainer
                         node={paneLayout.root}
                         renderLeaf={renderPaneLeaf}
@@ -945,102 +1184,38 @@ function App() {
                       />
                     </div>
 
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 z-[80] rounded-xl border-x border-border-200/50"
+                    <BottomPanel
+                      directory={focusedDirectory}
+                      onNavigateSession={handleSelectSession}
+                      onNewChat={handleNewSession}
                     />
                   </div>
 
-                  {sidebarExpanded && (
-                    <button
-                      type="button"
-                      aria-label={t('chat:sidebar.collapseSidebar')}
-                      className="absolute inset-0 z-[70] cursor-default bg-transparent [touch-action:pan-x]"
-                      onClick={handleCloseSidebar}
-                    />
-                  )}
-                </section>
-
-                <section
-                  className="h-full shrink-0 overflow-hidden bg-bg-100"
-                  aria-hidden={mobileActivePage !== 'right'}
-                  inert={mobileActivePage !== 'right'}
-                  style={{
-                    width: `${mobilePageWidth}px`,
-                    flexBasis: `${mobilePageWidth}px`,
-                    scrollSnapAlign: 'start',
-                    scrollSnapStop: 'always',
-                  }}
-                >
                   <RightPanel
                     directory={focusedDirectory}
                     sessionId={paneLayout.focusedSessionId}
-                    inline
-                    renderPanelContent={rightPanelOpen || shouldRenderMobileRightPanel}
                     onNavigateSession={handleSelectSession}
                     onNewChat={handleNewSession}
                   />
-                </section>
-              </div>
-
-              <BottomPanel directory={focusedDirectory} onNavigateSession={handleSelectSession} onNewChat={handleNewSession} />
-            </>
-          ) : (
-            <>
-              <Sidebar
-                isOpen={sidebarExpanded}
-                    selectedSessionId={paneLayout.focusedSessionId}
-                onSelectSession={handleSelectSession}
-                onNewSession={handleNewSession}
-                onOpen={handleOpenSidebar}
-                onClose={handleCloseSidebar}
-                contextLimit={focusedController?.contextLimit}
-                onOpenSettings={openSettings}
-                projectDialogOpen={projectDialogOpen}
-                onProjectDialogClose={closeProjectDialog}
-              />
-
-              <div className="flex-1 flex min-w-0 h-full overflow-hidden">
-                <div
-                  ref={surfaceRef}
-                  className="flex-1 flex flex-col min-w-0 overflow-hidden"
-                  style={{ minWidth: `${CHAT_SURFACE_MIN_WIDTH}px` }}
-                >
-                  <div className={paneLayout.isSplit && !paneLayout.fullscreenPaneId ? 'flex-1 min-h-0 p-2' : 'flex-1 min-h-0'}>
-                    <SplitContainer
-                      node={paneLayout.root}
-                      renderLeaf={renderPaneLeaf}
-                      fullscreenPaneId={paneLayout.fullscreenPaneId}
-                    />
-                  </div>
-
-                  <BottomPanel directory={focusedDirectory} onNavigateSession={handleSelectSession} onNewChat={handleNewSession} />
                 </div>
+              </>
+            )}
+            <ToastContainer onOpenAbout={openAboutSettings} />
+            <ProviderAuthDialogHost />
+          </div>
 
-                <RightPanel
-                  directory={focusedDirectory}
-                  sessionId={paneLayout.focusedSessionId}
-                  onNavigateSession={handleSelectSession}
-                  onNewChat={handleNewSession}
-                />
-              </div>
-            </>
-          )}
-          <ToastContainer onOpenAbout={openAboutSettings} />
-          <ProviderAuthDialogHost />
-        </div>
-
-        <Suspense fallback={null}>
-          <SettingsDialog isOpen={settingsDialogOpen} onClose={closeSettings} initialTab={settingsInitialTab} />
-          <CloseServiceDialog isOpen={showCloseDialog} onConfirm={confirmClose} onCancel={cancelClose} />
-          <CommandPalette
-            isOpen={commandPaletteOpen}
-            onClose={() => setCommandPaletteOpen(false)}
-            commands={commands}
-          />
-        </Suspense>
-      </ChatViewportProvider>
-    </div>
+          <Suspense fallback={null}>
+            <SettingsDialog isOpen={settingsDialogOpen} onClose={closeSettings} initialTab={settingsInitialTab} />
+            <CloseServiceDialog isOpen={showCloseDialog} onConfirm={confirmClose} onCancel={cancelClose} />
+            <CommandPalette
+              isOpen={commandPaletteOpen}
+              onClose={() => setCommandPaletteOpen(false)}
+              commands={commands}
+            />
+          </Suspense>
+        </ChatViewportProvider>
+      </div>
+    </SessionNavigationContext.Provider>
   )
 }
 

@@ -1,26 +1,28 @@
 // ============================================
 // SessionNavigationContext
 // ============================================
-//
-// 提供统一的 session 导航方法。
-// 默认实现走 hash 路由（单 session 模式），
-// 各消费者（如分屏 pane）可通过 Provider 覆盖为自己的导航逻辑。
-//
-// 这样 TaskRenderer 等深层组件不再硬编码
-// window.location.hash，而是通过 context 获取导航方法。
 
 import { createContext, useContext } from 'react'
+import type { UiSession } from '../types/session'
+import type { SubagentChild } from '../pi/subagents/types'
 
 export interface SessionNavigationContextValue {
-  /** 导航到指定 session */
+  /** Navigate to a catalog-owned persisted session. */
   navigateToSession: (sessionId: string, directory?: string) => void
-  /** 当前 pane / 视图正在查看的 session */
+  /** Current pane / view session. */
   currentSessionId?: string | null
-  /** 当前 pane / 视图的有效目录 */
+  /** Current pane / view directory. */
   currentDirectory?: string
+  /** Owning pane for pane-local virtual transcript state. */
+  paneId?: string
+  /** Session catalog used to resolve a child sessionFile to its real id. */
+  sessions?: readonly UiSession[]
+  /** Shared child opener used by task cards and sidebar entries. */
+  openSubagentChild?: (child: SubagentChild) => void
+  /** Close the current virtual child and return to its parent session. */
+  closeSubagentChild?: () => void
 }
 
-/** 默认实现：走 hash 路由 */
 function defaultNavigateToSession(sessionId: string, directory?: string) {
   const hash = directory ? `#/session/${sessionId}?dir=${encodeURIComponent(directory)}` : `#/session/${sessionId}`
   window.location.hash = hash

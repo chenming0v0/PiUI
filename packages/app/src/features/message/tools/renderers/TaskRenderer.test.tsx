@@ -214,6 +214,33 @@ describe('TaskRenderer pi-subagents layout', () => {
     expect(subagentStore.getOpenedChildId()).toBe('agent-open:0')
   })
 
+  it('routes a real child by catalog session id from the task jump button', () => {
+    const navigateToSession = vi.fn()
+    subagentHooks.useSubagentRun.mockReturnValue({
+      error: null,
+      run: {
+        id: 'agent-real', toolCallId: 'call-real', parentSessionId: 'parent-session', toolName: 'agent',
+        title: 'Inspect', mode: 'single', status: 'completed', management: false, background: false,
+        children: [{ id: 'agent-real:0', runId: 'child-control', toolCallId: 'call-real', parentSessionId: 'parent-session', agent: 'explore', title: 'Inspect', status: 'completed', index: 0, sessionFile: '/sessions/child.jsonl' }],
+      },
+    })
+    subagentHooks.useSubagentTranscript.mockReturnValue(undefined)
+    const execution: PiToolExecution = {
+      call: { type: 'toolCall', id: 'call-real', name: 'Agent', arguments: { prompt: 'Inspect', subagent_type: 'explore' } },
+      result: { role: 'toolResult', toolCallId: 'call-real', toolName: 'Agent', content: [{ type: 'text', text: 'Done' }], isError: false, timestamp: 1 },
+    }
+    render(
+      <FullscreenProvider>
+        <SessionNavigationContext.Provider value={{ navigateToSession, currentSessionId: 'parent-session', currentDirectory: '/repo', sessions: [{ id: 'catalog-child', directory: '/repo', title: 'Child', createdAt: 1, updatedAt: 1, path: '/sessions/child.jsonl' }] }}>
+          <TaskRenderer execution={execution} partKey="agent-real" data={{}} />
+        </SessionNavigationContext.Provider>
+      </FullscreenProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'task.openSession' }))
+    expect(navigateToSession).toHaveBeenCalledWith('catalog-child', '/repo')
+    expect(subagentStore.getOpenedChildId()).toBeNull()
+  })
+
   it('matches the OpenCodeUI task structure without a duplicate agent header', () => {
     const transcript: SubagentTranscript = {
       source: 'artifact',
@@ -310,5 +337,214 @@ describe('TaskRenderer pi-subagents layout', () => {
     expect(container.querySelector('[data-transcript-key="agent-call-1:agent-1:0"]')).toBeInTheDocument()
     expect(screen.getByText('task.result')).toBeInTheDocument()
     expect(screen.queryByText('Final output')).not.toBeInTheDocument()
+  })
+})
+
+describe('TaskRenderer nico management calls', () => {
+  function renderManagement(args: Record<string, unknown>, text: string) {
+    const execution: PiToolExecution = {
+      call: { type: 'toolCall', id: 'call-management', name: 'subagent', arguments: args },
+      result: {
+        role: 'toolResult',
+        toolCallId: 'call-management',
+        toolName: 'subagent',
+        content: [{ type: 'text', text }],
+        isError: false,
+        timestamp: 1,
+      },
+    }
+
+    return render(
+      <FullscreenProvider>
+        <SessionNavigationContext.Provider
+          value={{ navigateToSession: vi.fn(), currentSessionId: 'parent-session', currentDirectory: 'C:\\repo' }}
+        >
+          <TaskRenderer execution={execution} partKey="subagent-management" data={{}} />
+        </SessionNavigationContext.Provider>
+      </FullscreenProvider>,
+    )
+  }
+
+  it('renders action=list as one management result without any Task child', () => {
+    subagentHooks.useSubagentRun.mockReturnValue({
+      error: null,
+      run: {
+        id: 'call-management',
+        toolCallId: 'call-management',
+        parentSessionId: 'parent-session',
+        toolName: 'subagent',
+        title: 'Subagent',
+        mode: 'management',
+        status: 'completed',
+        management: true,
+        background: false,
+        children: [],
+      },
+    })
+    subagentHooks.useSubagentTranscript.mockReturnValue(undefined)
+
+    renderManagement({ action: 'list' }, 'Executable agents:\n- scout (builtin): Fast codebase recon')
+
+    expect(screen.getByText(/Executable agents:/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'task.openSession' })).not.toBeInTheDocument()
+    expect(screen.queryByText('scout')).not.toBeInTheDocument()
+  })
+
+  it('never renders the targeted child again for action=status', () => {
+    subagentHooks.useSubagentRun.mockReturnValue({
+      error: null,
+      run: {
+        id: 'root-run',
+        toolCallId: 'call-1',
+        parentSessionId: 'parent-session',
+        toolName: 'subagent',
+        title: 'Recon the repo',
+        mode: 'workflow',
+        status: 'running',
+        management: false,
+        background: true,
+        asyncDir: 'C:\\Temp\\pi-subagents\\root-run',
+        children: [
+          {
+            id: 'root-run:0',
+            runId: 'root-run',
+            toolCallId: 'call-1',
+            parentSessionId: 'parent-session',
+            agent: 'scout',
+            title: 'Recon the repo',
+            status: 'running',
+            index: 0,
+            sessionFile: 'C:\\sessions\\child.jsonl',
+          },
+        ],
+      },
+    })
+    subagentHooks.useSubagentTranscript.mockReturnValue(undefined)
+
+    renderManagement({ action: 'status', id: 'root-run' }, 'Run root-run\nstate: running')
+
+    expect(screen.getByText(/state: running/)).toBeInTheDocument()
+    expect(screen.queryByText('scout')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'task.openSession' })).not.toBeInTheDocument()
+  })
+
+  it('shows the workflow root error when a failed run has no children', () => {
+    subagentHooks.useSubagentRun.mockReturnValue({
+      error: null,
+      run: {
+        id: 'root-run',
+        toolCallId: 'call-1',
+        parentSessionId: 'parent-session',
+        toolName: 'subagent',
+        title: 'Recon the repo',
+        mode: 'workflow',
+        status: 'failed',
+        management: false,
+        background: true,
+        asyncDir: 'C:\\Temp\\pi-subagents\\root-run',
+        error: 'ReferenceError: require is not defined',
+        children: [],
+      },
+    })
+    subagentHooks.useSubagentTranscript.mockReturnValue(undefined)
+
+    const execution: PiToolExecution = {
+      call: {
+        type: 'toolCall',
+        id: 'call-1',
+        name: 'subagent',
+        arguments: { agent: 'scout', task: 'Recon the repo', async: true },
+      },
+      result: {
+        role: 'toolResult',
+        toolCallId: 'call-1',
+        toolName: 'subagent',
+        content: [{ type: 'text', text: 'Async workflow [root-run]' }],
+        isError: false,
+        timestamp: 1,
+      },
+    }
+
+    render(
+      <FullscreenProvider>
+        <SessionNavigationContext.Provider
+          value={{ navigateToSession: vi.fn(), currentSessionId: 'parent-session', currentDirectory: 'C:\\repo' }}
+        >
+          <TaskRenderer execution={execution} partKey="subagent-root-error" data={{}} />
+        </SessionNavigationContext.Provider>
+      </FullscreenProvider>,
+    )
+
+    expect(screen.getByText('ReferenceError: require is not defined')).toBeInTheDocument()
+  })
+
+  it('keeps the partial transcript above a stale runner failure', () => {
+    subagentHooks.useSubagentRun.mockReturnValue({
+      error: null,
+      run: {
+        id: 'root-run',
+        toolCallId: 'call-1',
+        parentSessionId: 'parent-session',
+        toolName: 'subagent',
+        title: 'Recon the repo',
+        mode: 'workflow',
+        status: 'failed',
+        management: false,
+        background: true,
+        asyncDir: 'C:\\Temp\\pi-subagents\\root-run',
+        children: [
+          {
+            id: 'root-run:0',
+            runId: 'child-run',
+            toolCallId: 'call-1',
+            parentSessionId: 'parent-session',
+            agent: 'scout',
+            title: 'Recon the repo',
+            status: 'failed',
+            index: 0,
+            sessionFile: 'C:\\sessions\\child.jsonl',
+            error: 'Async runner process 123052 exited or disappeared before finishing.',
+          },
+        ],
+      },
+    })
+    subagentHooks.useSubagentTranscript.mockReturnValue({
+      path: 'C:\\sessions\\child.jsonl',
+      size: 200,
+      mtimeMs: 1,
+      transcript: {
+        source: 'session',
+        warnings: [],
+        records: [
+          { kind: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Reading files now' }] } },
+          { kind: 'tool_start', toolCallId: 'tool-1', toolName: 'bash', argsPayload: '{"command":"ls"}' },
+        ],
+      },
+    })
+
+    const execution: PiToolExecution = {
+      call: {
+        type: 'toolCall',
+        id: 'call-1',
+        name: 'subagent',
+        arguments: { agent: 'scout', task: 'Recon the repo', async: true },
+      },
+    }
+
+    render(
+      <FullscreenProvider>
+        <SessionNavigationContext.Provider
+          value={{ navigateToSession: vi.fn(), currentSessionId: 'parent-session', currentDirectory: 'C:\\repo' }}
+        >
+          <TaskRenderer execution={execution} partKey="subagent-stale" data={{}} />
+        </SessionNavigationContext.Provider>
+      </FullscreenProvider>,
+    )
+
+    expect(screen.getByText('Reading files now')).toBeInTheDocument()
+    expect(screen.getByText('Bash')).toBeInTheDocument()
+    expect(
+      screen.getByText('Async runner process 123052 exited or disappeared before finishing.'),
+    ).toBeInTheDocument()
   })
 })

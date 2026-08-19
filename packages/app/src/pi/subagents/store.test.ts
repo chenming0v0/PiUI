@@ -137,6 +137,29 @@ describe('subagentStore', () => {
     expect(subagentStore.getOpenedChildId()).toBeNull()
   })
 
+  it('keeps opened child targets isolated between panes', () => {
+    subagentStore.upsertRun(run())
+    subagentStore.upsertRun({
+      ...run(),
+      id: 'run-2',
+      toolCallId: 'call-2',
+      parentSessionId: 'parent-2',
+      children: [{ ...run().children[0], id: 'run-2:0', toolCallId: 'call-2', parentSessionId: 'parent-2' }],
+    })
+
+    subagentStore.openChild('run-1:0', 'parent-1', 'pane-a')
+    subagentStore.openChild('run-2:0', 'parent-2', 'pane-b')
+
+    expect(subagentStore.getOpenedChildId('pane-a')).toBe('run-1:0')
+    expect(subagentStore.getOpenedChildId('pane-b')).toBe('run-2:0')
+    expect(subagentStore.getSelectedChildId('parent-1', 'pane-a')).toBe('run-1:0')
+    expect(subagentStore.getSelectedChildId('parent-1', 'pane-b')).toBeNull()
+
+    subagentStore.closeChild('pane-a')
+    expect(subagentStore.getOpenedChildId('pane-a')).toBeNull()
+    expect(subagentStore.getOpenedChildId('pane-b')).toBe('run-2:0')
+  })
+
   it('deduplicates a virtual child when a real session uses the same canonical path', () => {
     subagentStore.upsertRun({
       ...run(),
@@ -228,5 +251,107 @@ describe('subagentStore', () => {
         error: 'Review failed',
       }),
     ])
+  })
+})
+
+describe('subagentStore nico management merges', () => {
+  beforeEach(() => subagentStore.clearAll())
+
+  it('keeps execution ownership when a status action targets the same run', () => {
+    const execution = run()
+    execution.asyncDir = 'C:\\Temp\\pi-subagents\\run-1'
+    execution.mode = 'workflow'
+    subagentStore.upsertRun(execution)
+
+    subagentStore.upsertRun({
+      id: 'run-1',
+      toolCallId: 'call-status',
+      parentSessionId: 'parent-1',
+      toolName: 'subagent',
+      title: 'status',
+      mode: 'management',
+      status: 'completed',
+      management: true,
+      background: false,
+      children: [],
+    })
+
+    expect(subagentStore.getRun('parent-1', 'run-1')).toMatchObject({
+      toolCallId: 'call-1',
+      toolName: 'subagent',
+      title: 'Inspect',
+      mode: 'workflow',
+      background: true,
+      asyncDir: 'C:\\Temp\\pi-subagents\\run-1',
+      status: 'running',
+    })
+    expect(subagentStore.getChildren('parent-1')).toEqual([
+      expect.objectContaining({ id: 'run-1:0', status: 'running' }),
+    ])
+  })
+
+  it('merges a subagent_wait completion into the original run instead of replacing it', () => {
+    const execution = run()
+    execution.asyncDir = 'C:\\Temp\\pi-subagents\\run-1'
+    subagentStore.upsertRun(execution)
+
+    subagentStore.upsertRun({
+      id: 'run-1',
+      toolCallId: 'call-wait',
+      parentSessionId: 'parent-1',
+      toolName: 'subagent_wait',
+      title: 'wait',
+      mode: 'management',
+      status: 'completed',
+      management: true,
+      background: false,
+      children: [
+        {
+          id: 'run-1:0',
+          runId: 'child-run',
+          toolCallId: 'call-wait',
+          parentSessionId: 'parent-1',
+          agent: 'scout',
+          title: 'Inspect',
+          status: 'completed',
+          index: 0,
+          transcriptPath: 'C:\\artifacts\\scout_transcript.jsonl',
+          output: 'Recon complete',
+        },
+      ],
+    })
+
+    const merged = subagentStore.getRun('parent-1', 'run-1')!
+    expect(merged).toMatchObject({
+      toolCallId: 'call-1',
+      toolName: 'subagent',
+      title: 'Inspect',
+      background: true,
+      asyncDir: 'C:\\Temp\\pi-subagents\\run-1',
+      status: 'completed',
+    })
+    expect(merged.children).toEqual([
+      expect.objectContaining({
+        id: 'run-1:0',
+        runId: 'child-run',
+        status: 'completed',
+        transcriptPath: 'C:\\artifacts\\scout_transcript.jsonl',
+        output: 'Recon complete',
+      }),
+    ])
+  })
+
+  it('keeps the run-level error supplied by a failed status merge', () => {
+    subagentStore.upsertRun({
+      ...run(),
+      children: [],
+      error: 'ReferenceError: require is not defined',
+      status: 'failed',
+    })
+
+    expect(subagentStore.getRun('parent-1', 'run-1')).toMatchObject({
+      status: 'failed',
+      error: 'ReferenceError: require is not defined',
+    })
   })
 })

@@ -3,6 +3,7 @@ import type { SubagentTranscriptSnapshot } from '../../pi/subagents/store'
 import { buildSubagentTimeline } from '../../pi/subagents/timeline'
 import type { SubagentTranscript } from '../../pi/subagents/transcript'
 import type { SubagentChild } from '../../pi/subagents/types'
+import { isSubagentToolName } from '../../pi/subagents/normalize'
 
 export type PiChatDisplayView = {
   mode: 'parent' | 'subagent'
@@ -21,6 +22,7 @@ type ResolveSubagentChatViewOptions = {
   parentItems: PiTimelineItem[]
   parentIsStreaming: boolean
   parentHasMoreHistory: boolean
+  childId?: string
   child?: SubagentChild
   snapshot?: SubagentTranscriptSnapshot
 }
@@ -35,16 +37,30 @@ export function findSubagentExecution(items: PiTimelineItem[], toolCallId: strin
   return undefined
 }
 
+export function findSubagentExecutions(items: PiTimelineItem[]): PiToolExecution[] {
+  const executions: PiToolExecution[] = []
+  for (const item of items) {
+    if (item.kind !== 'assistant_message') continue
+    for (const block of item.blocks) {
+      if (block.type !== 'toolCall' || !isSubagentToolName(block.name)) continue
+      executions.push({ call: block, result: item.toolResults[block.id] })
+    }
+  }
+  return executions
+}
+
 export function resolveSubagentChatView({
   parentSessionId,
   parentMountKey,
   parentItems,
   parentIsStreaming,
   parentHasMoreHistory,
+  childId,
   child,
   snapshot,
 }: ResolveSubagentChatViewOptions): PiChatDisplayView {
-  if (!child) {
+  const virtualChildId = child?.id ?? childId
+  if (!virtualChildId) {
     return {
       mode: 'parent',
       sessionId: parentSessionId,
@@ -57,14 +73,14 @@ export function resolveSubagentChatView({
     }
   }
 
-  const virtualSessionId = `virtual-subagent:${child.id}`
+  const virtualSessionId = `virtual-subagent:${virtualChildId}`
   return {
     mode: 'subagent',
     sessionId: virtualSessionId,
     composerSessionId: parentSessionId,
-    mountKey: virtualSessionId,
-    items: buildSubagentTimeline(displayTranscript(child, snapshot?.transcript), child.id),
-    isStreaming: child.status === 'pending' || child.status === 'running',
+    mountKey: child ? virtualSessionId : null,
+    items: child ? buildSubagentTimeline(displayTranscript(child, snapshot?.transcript), virtualChildId) : [],
+    isStreaming: child ? child.status === 'pending' || child.status === 'running' : true,
     hasMoreHistory: false,
     readOnly: true,
   }

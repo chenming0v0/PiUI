@@ -10,7 +10,7 @@ import { serverStore } from '../../../store/serverStore'
 import { useTheme } from '../../../hooks/useTheme'
 import { formatToolName, formatDuration } from '../../../utils/formatUtils'
 import { useUiDisclosureState } from '../../../utils/uiDisclosureState'
-import { isSubagentToolName } from '../../../pi/subagents/normalize'
+import { isSubagentManagementExecution, isSubagentToolName } from '../../../pi/subagents/normalize'
 import {
   getToolIcon,
   extractToolData,
@@ -64,7 +64,12 @@ export const ToolPartView = memo(function ToolPartView({
   const { t } = useTranslation('message')
   const { call, result } = execution
   const toolName = call.name
-  const displayToolName = isSubagentToolName(toolName) ? 'Task' : formatToolName(toolName)
+  const args = call.arguments
+  const displayToolName = isSubagentManagementExecution(toolName, args)
+    ? `Subagent ${String((args as Record<string, unknown>).action ?? toolName)}`
+    : isSubagentToolName(toolName)
+      ? 'Task'
+      : formatToolName(toolName)
   const status = result ? (result.isError ? 'error' : 'completed') : 'pending'
   // title 显示工具调用实质（命令/路径/模式），而不是重复工具名——
   // pi SDK 的工具调用事件只有 toolName + args，没有工具描述字段；
@@ -81,8 +86,7 @@ export const ToolPartView = memo(function ToolPartView({
   const duration = rawDuration !== undefined && isActive ? Math.max(0, rawDuration) : rawDuration
   const { immersiveMode } = useTheme()
   const isReadable = isReadableTool(toolName)
-  const shouldStartExpanded =
-    defaultExpanded || isActive || (immersiveMode && descriptive && isStreaming && isReadable)
+  const shouldStartExpanded = defaultExpanded || isActive || (immersiveMode && descriptive && isStreaming && isReadable)
 
   const [expanded, setExpanded] = useUiDisclosureState(`message:${partKey}`, shouldStartExpanded)
   const hasAutoExpandedReadableRef = useRef(shouldStartExpanded && immersiveMode && descriptive && isReadable)
@@ -90,8 +94,12 @@ export const ToolPartView = memo(function ToolPartView({
   const { rootRef, headerRef, withScrollLock } = useDisclosureScrollLock()
   const effectiveExpanded = expanded || isChildFullscreen
   // Android expand: instant layout + max-height fake; collapse: original grid-rows.
-  const { contentRef: expandContentRef, layoutOpen, keepMounted, panelClassName } =
-    useCompositorExpand(effectiveExpanded)
+  const {
+    contentRef: expandContentRef,
+    layoutOpen,
+    keepMounted,
+    panelClassName,
+  } = useCompositorExpand(effectiveExpanded)
   // 展开即挂 body：默认展开的工具 header/body 同帧，不再先 header 后 body
   // 会话子代理需要在收起的历史卡片上继续注册运行状态，侧栏才能发现并重新打开它。
   const keepsSubagentRendererMounted = toolName.trim().toLowerCase() !== 'task' && isSubagentToolName(toolName)
@@ -124,14 +132,7 @@ export const ToolPartView = memo(function ToolPartView({
     return () => {
       if (frameId !== null) cancelAnimationFrame(frameId)
     }
-  }, [
-    isActive,
-    immersiveMode,
-    descriptive,
-    isStreaming,
-    isReadable,
-    setExpanded,
-  ])
+  }, [isActive, immersiveMode, descriptive, isStreaming, isReadable, setExpanded])
 
   // Shared icon element
   const toolIcon = (
@@ -243,7 +244,10 @@ export const ToolPartView = memo(function ToolPartView({
   // Grid: [14px icon] [gap 6px] [content] — mirrors ReasoningPartView alignment
   if (compact) {
     return (
-      <div ref={rootRef} className={`group relative grid grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 items-start ${MSG_SPACING.item}`}>
+      <div
+        ref={rootRef}
+        className={`group relative grid grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 items-start ${MSG_SPACING.item}`}
+      >
         {/* Icon column — fixed, outside of interactive area */}
         <span className="inline-flex h-9 w-[14px] items-center justify-center shrink-0">{toolIcon}</span>
 

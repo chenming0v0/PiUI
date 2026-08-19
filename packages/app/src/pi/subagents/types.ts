@@ -39,6 +39,8 @@ export type SubagentRun = {
   management: boolean
   background: boolean
   asyncDir?: string
+  /** Root-level failure from `details.error` or `status.json` root `error`. */
+  error?: string
   children: SubagentChild[]
 }
 

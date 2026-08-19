@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { isSubagentToolName, mergeSubagentStatus, normalizeSubagentExecution } from './normalize'
+import {
+  isSubagentManagementExecution,
+  isSubagentToolName,
+  mergeSubagentStatus,
+  normalizeSubagentExecution,
+} from './normalize'
+import {
+  nicoAgentListResult,
+  nicoAsyncWorkflowLaunchResult,
+  nicoCompletedStatus,
+  nicoRootFailureStatus,
+  nicoRunningStatus,
+  nicoStaleRunnerStatus,
+  nicoStatusResult,
+} from './nicoFixtures'
 
 const base = {
   toolCallId: 'call-1',
@@ -604,5 +618,145 @@ describe('normalizeSubagentExecution', () => {
 
     expect(merged.status).toBe('failed')
     expect(merged.children[0].status).toBe('failed')
+  })
+})
+
+describe('nico pi-subagents protocol', () => {
+  it('classifies management actions without inventing a child task', () => {
+    expect(isSubagentManagementExecution('subagent', { action: 'list' })).toBe(true)
+    expect(isSubagentManagementExecution('subagent', { action: 'status', id: 'root-run' })).toBe(true)
+    expect(isSubagentManagementExecution('Subagent', { action: 'watchdog.configure' })).toBe(true)
+    expect(isSubagentManagementExecution('subagent_wait', { id: 'root-run' })).toBe(true)
+    expect(isSubagentManagementExecution('subagent', { agent: 'scout', task: 'Recon' })).toBe(false)
+    expect(isSubagentManagementExecution('bash', { command: 'ls' })).toBe(false)
+  })
+
+  it('keeps action=list a plain management result', () => {
+    const run = normalizeSubagentExecution({
+      ...base,
+      toolName: 'subagent',
+      arguments: { action: 'list' },
+      result: nicoAgentListResult,
+    })
+
+    expect(run?.management).toBe(true)
+    expect(run?.children).toEqual([])
+    expect(run?.error).toBeUndefined()
+  })
+
+  it('keeps action=status a management update of the targeted run', () => {
+    const run = normalizeSubagentExecution({
+      ...base,
+      toolCallId: 'call-status',
+      toolName: 'subagent',
+      arguments: { action: 'status', id: 'root-run' },
+      result: nicoStatusResult,
+    })
+
+    expect(run).toMatchObject({ id: 'root-run', management: true })
+    expect(run?.children).toEqual([])
+  })
+
+  it('does not turn the async launch acknowledgement into child output', () => {
+    const run = normalizeSubagentExecution({
+      ...base,
+      toolName: 'subagent',
+      arguments: { agent: 'scout', task: 'Recon the repo', async: true },
+      result: {
+        content: [{ type: 'text', text: 'Async run [async-ack] started. Use action="status" to inspect it.' }],
+        details: { mode: 'single', asyncId: 'async-ack', asyncDir: 'C:\\Temp\\pi-subagents\\async-ack', results: [] },
+      },
+    })
+
+    expect(run?.children[0]).toMatchObject({ id: 'async-ack:0', status: 'running' })
+    expect(run?.children[0].output).toBeUndefined()
+  })
+
+  it('keeps one stable child identity while the Nico child run id appears later', () => {
+    const launch = normalizeSubagentExecution({
+      ...base,
+      toolName: 'subagent',
+      arguments: { agent: 'scout', task: 'Recon the repo', async: true },
+      result: nicoAsyncWorkflowLaunchResult,
+    })!
+
+    expect(launch).toMatchObject({ id: 'root-run', status: 'running', background: true })
+    expect(launch.children).toEqual([])
+
+    const running = mergeSubagentStatus(launch, nicoRunningStatus)
+    expect(running.children).toHaveLength(1)
+    expect(running.children[0]).toMatchObject({
+      id: 'root-run:0',
+      runId: 'root-run',
+      agent: 'scout',
+      status: 'running',
+      sessionFile: 'C:\\sessions\\child.jsonl',
+    })
+
+    const completed = mergeSubagentStatus(running, nicoCompletedStatus)
+    expect(completed.children).toHaveLength(1)
+    expect(completed.children[0]).toMatchObject({
+      id: 'root-run:0',
+      runId: 'child-run',
+      status: 'completed',
+      sessionFile: 'C:\\sessions\\child.jsonl',
+      transcriptPath: 'artifacts\\scout_transcript.jsonl',
+    })
+    expect(completed.status).toBe('completed')
+  })
+
+  it('preserves a workflow root error when no step exists', () => {
+    const launch = normalizeSubagentExecution({
+      ...base,
+      toolName: 'subagent',
+      arguments: { agent: 'scout', task: 'Recon the repo', async: true },
+      result: nicoAsyncWorkflowLaunchResult,
+    })!
+
+    const failed = mergeSubagentStatus(launch, nicoRootFailureStatus)
+
+    expect(failed.status).toBe('failed')
+    expect(failed.error).toBe('ReferenceError: require is not defined')
+    expect(failed.children).toEqual([])
+  })
+
+  it('keeps the partial session path and the runner failure on a stale run', () => {
+    const launch = normalizeSubagentExecution({
+      ...base,
+      toolName: 'subagent',
+      arguments: { agent: 'scout', task: 'Recon the repo', async: true },
+      result: nicoAsyncWorkflowLaunchResult,
+    })!
+
+    const stale = mergeSubagentStatus(mergeSubagentStatus(launch, nicoRunningStatus), nicoStaleRunnerStatus)
+
+    expect(stale.status).toBe('failed')
+    expect(stale.children).toHaveLength(1)
+    expect(stale.children[0]).toMatchObject({
+      id: 'root-run:0',
+      status: 'failed',
+      sessionFile: 'C:\\sessions\\child.jsonl',
+      error: 'Async runner process 123052 exited or disappeared before finishing.',
+    })
+  })
+
+  it('merges a workflow step whose agent label changes into the same child', () => {
+    const launch = normalizeSubagentExecution({
+      ...base,
+      toolName: 'subagent',
+      arguments: { agent: 'scout', task: 'Recon the repo', async: true },
+      result: nicoAsyncWorkflowLaunchResult,
+    })!
+
+    const placeholder = mergeSubagentStatus(launch, {
+      runId: 'root-run',
+      mode: 'workflow',
+      state: 'running',
+      steps: [{ agent: 'subagent', status: 'pending' }],
+    })
+    const resolved = mergeSubagentStatus(placeholder, nicoRunningStatus)
+
+    expect(resolved.children).toHaveLength(1)
+    expect(resolved.children[0]).toMatchObject({ id: 'root-run:0', agent: 'scout', status: 'running' })
   })
 })

@@ -16,6 +16,8 @@ import { useUiDisclosureState } from '../../../../utils/uiDisclosureState'
 import type { ToolRendererProps } from '../types'
 import { MessageExpandPanel, useMessageExpandRender } from '../../messageExpand'
 import { SubagentTranscriptView as SharedSubagentTranscriptView } from '../../SubagentTranscript'
+import { isSubagentManagementExecution } from '../../../../pi/subagents/normalize'
+import { openSubagentChild } from '../../../../pi/subagents/navigation'
 
 // Keep the renderer export stable for existing consumers while sharing the
 // OpenCodeUI-compatible transcript surface with the rest of the message UI.
@@ -38,11 +40,57 @@ export const TaskRenderer = memo(function TaskRenderer({ execution, partKey, onF
     )
   }
 
+  if (isSubagentManagementExecution(execution.call.name, execution.call.arguments)) {
+    return (
+      <ManagementRenderer execution={execution} partKey={partKey} data={{}} onFullscreenChange={onFullscreenChange} />
+    )
+  }
+
   return (
     <SubagentTaskRenderer execution={execution} partKey={partKey} data={{}} onFullscreenChange={onFullscreenChange} />
   )
 })
 
+const ManagementRenderer = memo(function ManagementRenderer({
+  execution,
+  partKey,
+  onFullscreenChange,
+}: ToolRendererProps) {
+  const { currentSessionId, currentDirectory } = useSessionNavigation()
+  useSubagentRun({
+    execution,
+    parentSessionId: currentSessionId ?? `unknown:${partKey}`,
+    workspacePath: currentDirectory,
+  })
+  const output = execution.result?.content
+    .filter(
+      (block): block is Extract<NonNullable<typeof execution.result>['content'][number], { type: 'text' }> =>
+        block.type === 'text',
+    )
+    .map(block => block.text)
+    .join('\n')
+  const error = execution.result?.isError ? output || 'Subagent management action failed' : undefined
+  return error ? (
+    <ContentBlock
+      stateKey={`message:${partKey}:management-error`}
+      label="task.error"
+      content={error}
+      variant="error"
+      onFullscreenChange={onFullscreenChange}
+      fullscreenId={`subagent:${partKey}:management-error`}
+      defaultCollapsed={false}
+    />
+  ) : output ? (
+    <ContentBlock
+      stateKey={`message:${partKey}:management-output`}
+      label="task.result"
+      content={output}
+      onFullscreenChange={onFullscreenChange}
+      fullscreenId={`subagent:${partKey}:management-output`}
+      defaultCollapsed={false}
+    />
+  ) : null
+})
 const LegacyTaskRenderer = memo(function LegacyTaskRenderer({
   execution,
   partKey,
@@ -184,14 +232,45 @@ const SubagentTaskRenderer = memo(function SubagentTaskRenderer({
   onFullscreenChange,
 }: ToolRendererProps) {
   const { t } = useTranslation('message')
-  const { currentSessionId, currentDirectory } = useSessionNavigation()
+  const {
+    navigateToSession,
+    currentSessionId,
+    currentDirectory,
+    sessions,
+    paneId,
+    openSubagentChild: openChildFromNavigation,
+  } = useSessionNavigation()
   const parentSessionId = currentSessionId ?? `unknown:${partKey}`
   const { run, error } = useSubagentRun({
     execution,
     parentSessionId,
     workspacePath: currentDirectory,
   })
-  const selectedChildId = useSelectedSubagentChildId()
+  const selectedChildId = useSelectedSubagentChildId(paneId, parentSessionId)
+  const openChild = useCallback(
+    (child: SubagentChild) => {
+      if (openChildFromNavigation) {
+        openChildFromNavigation(child)
+        return
+      }
+      if (!currentSessionId) return
+      const parentSession = {
+        id: currentSessionId,
+        directory: currentDirectory ?? '',
+        title: '',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+      openSubagentChild({
+        child,
+        parentSession,
+        sessions: sessions ?? [],
+        paneId,
+        navigateToSession,
+      })
+    },
+    [openChildFromNavigation, navigateToSession, currentSessionId, currentDirectory, sessions, paneId],
+  )
   const input = execution.call.arguments as Record<string, unknown> | undefined
   const prompt = typeof input?.prompt === 'string' ? input.prompt : ''
   const resultOutput = execution.result?.content
@@ -210,10 +289,16 @@ const SubagentTaskRenderer = memo(function SubagentTaskRenderer({
           child={child}
           prompt={index === 0 ? prompt : ''}
           selected={selectedChildId === child.id}
+          paneId={paneId}
           stateKey={`${partKey}:${child.id}`}
           onFullscreenChange={onFullscreenChange}
+          onOpen={openChild}
         />
       ))}
+
+      {run?.error && (
+        <div className="text-[length:var(--fs-xs)] text-danger-100 whitespace-pre-wrap break-words">{run.error}</div>
+      )}
 
       {run?.children.length === 0 && prompt && (
         <div className="text-[length:var(--fs-xs)] text-text-500 leading-relaxed whitespace-nowrap overflow-hidden text-ellipsis">
@@ -243,19 +328,23 @@ const SubagentChildTask = memo(function SubagentChildTask({
   child,
   prompt,
   selected,
+  paneId,
   stateKey,
   onFullscreenChange,
+  onOpen,
 }: {
   child: SubagentChild
   prompt: string
   selected: boolean
+  paneId?: string
   stateKey: string
   onFullscreenChange?: (isFullscreen: boolean) => void
+  onOpen: (child: SubagentChild) => void
 }) {
   const { t } = useTranslation('message')
-  const snapshot = useSubagentTranscript(child.id)
+  const snapshot = useSubagentTranscript(child.id, undefined, child.parentSessionId)
   const isRunning = child.status === 'running' || child.status === 'pending'
-  const [expanded, setExpanded] = useState(isRunning || selected)
+  const [expanded, setExpanded] = useState(isRunning || selected || Boolean(child.error))
   const { rootRef, headerRef, withScrollLock } = useDisclosureScrollLock()
   const shouldRenderBody = useMessageExpandRender(expanded)
   const transcriptMaxHeight = useResponsiveMaxHeight(0.25, 120, 240)
@@ -270,16 +359,16 @@ const SubagentChildTask = memo(function SubagentChildTask({
   const handleToggle = () =>
     withScrollLock(() => {
       setExpanded(value => !value)
-      subagentStore.selectChild(child.id)
+      subagentStore.selectChild(child.id, paneId, child.parentSessionId)
     })
 
   const handleOpen = useCallback(
     (event: React.MouseEvent) => {
       event.stopPropagation()
-      subagentStore.openChild(child.id)
+      onOpen(child)
       setExpanded(true)
     },
-    [child.id],
+    [child, onOpen],
   )
 
   return (

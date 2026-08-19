@@ -9,6 +9,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   CloseIcon,
+  ChevronLeftIcon,
   SplitHorizontalIcon,
   SplitVerticalIcon,
   PanelBottomIcon,
@@ -45,6 +46,8 @@ interface PaneHeaderProps {
   onToggleRightPanel?: () => void
   onTogglePaneFullscreen?: () => void
   onFocus: () => void
+  onCloseSubagent?: () => void
+  subagentLabel?: string
 }
 
 export function PaneHeader({
@@ -59,6 +62,8 @@ export function PaneHeader({
   onToggleRightPanel,
   onTogglePaneFullscreen,
   onFocus,
+  onCloseSubagent,
+  subagentLabel,
 }: PaneHeaderProps) {
   const { t } = useTranslation('chat')
   const viewport = useChatViewport()
@@ -130,10 +135,7 @@ export function PaneHeader({
     (e: React.PointerEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement
       if (target.closest('button, input')) return
-      startInternalDrag(
-        e,
-        { kind: 'pane', paneId },
-      )
+      startInternalDrag(e, { kind: 'pane', paneId })
     },
     [paneId],
   )
@@ -144,8 +146,8 @@ export function PaneHeader({
       setIsDragOver(
         Boolean(
           active?.payload.kind === 'pane' &&
-            active.payload.paneId !== paneId &&
-            isPointInsideElement(active.current, headerRef.current),
+          active.payload.paneId !== paneId &&
+          isPointInsideElement(active.current, headerRef.current),
         ),
       )
     })
@@ -172,6 +174,28 @@ export function PaneHeader({
     >
       {/* Left: Title */}
       <div className="flex items-center min-w-0 flex-1">
+        {onCloseSubagent && (
+          <IconButton
+            size="sm"
+            aria-label={t('header.closeSubagent', { defaultValue: 'Back to parent session' })}
+            title={t('header.closeSubagent', { defaultValue: 'Back to parent session' })}
+            onClick={e => {
+              e.stopPropagation()
+              onCloseSubagent()
+            }}
+            className="text-accent-main-100 hover:bg-bg-200/50"
+          >
+            <ChevronLeftIcon size={14} />
+          </IconButton>
+        )}
+        {subagentLabel && (
+          <span
+            className="max-w-[150px] truncate px-1.5 text-[length:var(--fs-xs)] text-accent-main-100"
+            title={subagentLabel}
+          >
+            {subagentLabel}
+          </span>
+        )}
         {isEditing ? (
           <input
             ref={inputRef}
@@ -265,7 +289,7 @@ export function PaneHeader({
         </div>
 
         {isFocused && (
-        <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {showSidebarButton && onOpenSidebar && (
               <IconButton
                 size="sm"
@@ -319,7 +343,10 @@ export function PaneHeader({
         )}
       </div>
 
-      <div data-chat-header-shadow className="absolute top-full left-0 right-0 h-8 bg-gradient-to-b from-bg-100 to-transparent pointer-events-none z-10" />
+      <div
+        data-chat-header-shadow
+        className="absolute top-full left-0 right-0 h-8 bg-gradient-to-b from-bg-100 to-transparent pointer-events-none z-10"
+      />
     </div>
   )
 }

@@ -2,6 +2,20 @@ import type { SubagentChild, SubagentNotificationDetails, SubagentRun, SubagentS
 import type { SubagentTranscript } from './transcript'
 
 type Listener = () => void
+const DEFAULT_PANE_KEY = '__default__'
+
+export type SubagentChildViewTarget = {
+  childId: string
+  parentSessionId: string | null
+}
+
+function paneKey(paneId?: string): string {
+  return paneId ?? DEFAULT_PANE_KEY
+}
+
+function sameChildTarget(left: SubagentChildViewTarget | undefined, right: SubagentChildViewTarget): boolean {
+  return left?.childId === right.childId && left?.parentSessionId === right.parentSessionId
+}
 
 export type SubagentTranscriptSnapshot = {
   path: string
@@ -13,8 +27,8 @@ export type SubagentTranscriptSnapshot = {
 class SubagentStore {
   private runsByParent = new Map<string, Map<string, SubagentRun>>()
   private listeners = new Set<Listener>()
-  private selectedChildId: string | null = null
-  private openedChildId: string | null = null
+  private selectedChildrenByPane = new Map<string, SubagentChildViewTarget>()
+  private openedChildrenByPane = new Map<string, SubagentChildViewTarget>()
   private transcriptsByChild = new Map<string, SubagentTranscriptSnapshot>()
   private notificationsByParent = new Map<string, Map<string, SubagentNotificationDetails>>()
   private version = 0
@@ -23,8 +37,8 @@ class SubagentStore {
     const parentRuns = this.runsByParent.get(run.parentSessionId) ?? new Map<string, SubagentRun>()
     const previous = parentRuns.get(run.id)
     const sourceRun =
-      previous && run.management && run.children.length === 0
-        ? previous
+      previous && run.management
+        ? mergeManagementRun(previous, run)
         : previous && run.toolName === 'subagent_consult'
           ? mergeConsultRun(previous, run)
           : run
@@ -54,8 +68,9 @@ class SubagentStore {
     })
   }
 
-  getChild(childId: string): SubagentChild | undefined {
-    for (const parentRuns of this.runsByParent.values()) {
+  getChild(childId: string, parentSessionId?: string): SubagentChild | undefined {
+    for (const [candidateParentSessionId, parentRuns] of this.runsByParent) {
+      if (parentSessionId !== undefined && candidateParentSessionId !== parentSessionId) continue
       for (const run of parentRuns.values()) {
         const child = run.children.find(candidate => candidate.id === childId)
         if (child) return child
@@ -97,32 +112,59 @@ class SubagentStore {
     return this.transcriptsByChild.get(childId)
   }
 
-  selectChild(childId: string | null): void {
-    if (this.selectedChildId === childId) return
-    this.selectedChildId = childId
+  selectChild(childId: string | null, paneId?: string, parentSessionId?: string): void {
+    const key = paneKey(paneId)
+    const previous = this.selectedChildrenByPane.get(key)
+    if (childId === null) {
+      if (!previous) return
+      this.selectedChildrenByPane.delete(key)
+      this.emit()
+      return
+    }
+    const target = {
+      childId,
+      parentSessionId: parentSessionId ?? this.getChild(childId)?.parentSessionId ?? null,
+    }
+    if (sameChildTarget(previous, target)) return
+    this.selectedChildrenByPane.set(key, target)
     this.emit()
   }
 
   /** Select and open a virtual child in the shared conversation surface. */
-  openChild(childId: string): void {
-    const changed = this.selectedChildId !== childId || this.openedChildId !== childId
-    this.selectedChildId = childId
-    this.openedChildId = childId
-    if (changed) this.emit()
+  openChild(childId: string, parentSessionId?: string, paneId?: string): void {
+    const key = paneKey(paneId)
+    const target = {
+      childId,
+      parentSessionId: parentSessionId ?? this.getChild(childId)?.parentSessionId ?? null,
+    }
+    const selected = this.selectedChildrenByPane.get(key)
+    const opened = this.openedChildrenByPane.get(key)
+    this.selectedChildrenByPane.set(key, target)
+    this.openedChildrenByPane.set(key, target)
+    if (!sameChildTarget(selected, target) || !sameChildTarget(opened, target)) this.emit()
   }
 
-  closeChild(): void {
-    if (this.openedChildId === null) return
-    this.openedChildId = null
+  closeChild(paneId?: string): void {
+    const key = paneKey(paneId)
+    if (!this.openedChildrenByPane.has(key) && !this.selectedChildrenByPane.has(key)) return
+    this.openedChildrenByPane.delete(key)
+    this.selectedChildrenByPane.delete(key)
     this.emit()
   }
 
-  getSelectedChildId(): string | null {
-    return this.selectedChildId
+  getSelectedChildId(parentSessionId?: string, paneId?: string): string | null {
+    const target = this.selectedChildrenByPane.get(paneKey(paneId))
+    if (!target) return null
+    if (parentSessionId !== undefined && target.parentSessionId !== parentSessionId) return null
+    return target.childId
   }
 
-  getOpenedChildId(): string | null {
-    return this.openedChildId
+  getOpenedChildId(paneId?: string): string | null {
+    return this.openedChildrenByPane.get(paneKey(paneId))?.childId ?? null
+  }
+
+  getOpenedTarget(paneId?: string): SubagentChildViewTarget | undefined {
+    return this.openedChildrenByPane.get(paneKey(paneId))
   }
 
   getVersion(): number {
@@ -138,8 +180,8 @@ class SubagentStore {
     this.runsByParent.clear()
     this.transcriptsByChild.clear()
     this.notificationsByParent.clear()
-    this.selectedChildId = null
-    this.openedChildId = null
+    this.selectedChildrenByPane.clear()
+    this.openedChildrenByPane.clear()
     this.emit()
   }
 
@@ -154,6 +196,20 @@ class SubagentStore {
   }
 }
 
+function mergeManagementRun(previous: SubagentRun, next: SubagentRun): SubagentRun {
+  const nextChildren = next.children.length > 0 ? next.children : previous.children
+  const previousByKey = new Map(previous.children.map(child => [child.runId || child.id, child]))
+  return {
+    ...previous,
+    status: next.children.length > 0 ? next.status : previous.status,
+    asyncDir: next.asyncDir ?? previous.asyncDir,
+    error: next.error ?? previous.error,
+    children: nextChildren.map(child => {
+      const prior = previousByKey.get(child.runId || child.id)
+      return prior ? { ...prior, ...child, id: prior.id } : child
+    }),
+  }
+}
 function mergeConsultRun(previous: SubagentRun, next: SubagentRun): SubagentRun {
   const previousById = new Map(previous.children.map(child => [child.id, child]))
   return {

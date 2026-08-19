@@ -14,16 +14,18 @@ vi.mock('../../../hooks/useInputCapabilities', () => ({
 }))
 
 const { sessionListItemMock } = vi.hoisted(() => ({
-  sessionListItemMock: vi.fn((props: {
-    session: UiSession
-    onSelect: () => void
-    density?: string
-    statusOverride?: { dot: string; label: string; pulse: boolean }
-  }) => (
-    <button type="button" data-testid={`session-${props.session.id}`} onClick={props.onSelect}>
-      {props.session.title}
-    </button>
-  )),
+  sessionListItemMock: vi.fn(
+    (props: {
+      session: UiSession
+      onSelect: () => void
+      density?: string
+      statusOverride?: { dot: string; label: string; pulse: boolean }
+    }) => (
+      <button type="button" data-testid={`session-${props.session.id}`} onClick={props.onSelect}>
+        {props.session.title}
+      </button>
+    ),
+  ),
 }))
 
 vi.mock('../../sessions', () => ({ SessionListItem: sessionListItemMock }))
@@ -47,17 +49,19 @@ function run(status: SubagentRun['status'] = 'running'): SubagentRun {
     status,
     management: false,
     background: true,
-    children: [{
-      id: 'run-1:0',
-      runId: 'run-1',
-      toolCallId: 'call-1',
-      parentSessionId: parent.id,
-      agent: 'scout',
-      title: 'Inspect',
-      status,
-      index: 0,
-      sessionFile: 'C:\\Sessions\\Child.jsonl',
-    }],
+    children: [
+      {
+        id: 'run-1:0',
+        runId: 'run-1',
+        toolCallId: 'call-1',
+        parentSessionId: parent.id,
+        agent: 'scout',
+        title: 'Inspect',
+        status,
+        index: 0,
+        sessionFile: 'C:\\Sessions\\Child.jsonl',
+      },
+    ],
   }
 }
 

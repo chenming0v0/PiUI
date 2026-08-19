@@ -78,6 +78,7 @@ import type { PiToolExecution } from '../../pi/domain'
 import { paneLayoutStore } from '../../store/paneLayoutStore'
 import { notificationStore } from '../../store/notificationStore'
 import { subagentStore } from '../../pi/subagents/store'
+import { openSubagentChild } from '../../pi/subagents/navigation'
 import { useOpenedSubagentChildId, useSubagentRun, useSubagentTranscript } from '../../pi/subagents/useSubagentRun'
 import { useServerStore } from '../../hooks/useServerStore'
 import { useManagementEvents } from '../../pi/managementEventStore'
@@ -90,7 +91,7 @@ import {
   saveModelVariantPref,
   setPreferredModelKey,
 } from '../../utils/modelUtils'
-import { findSubagentExecution, resolveSubagentChatView } from './subagentChatView'
+import { findSubagentExecution, findSubagentExecutions, resolveSubagentChatView } from './subagentChatView'
 
 const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 // 这些命令自带界面（选择器/设置/面板），执行后不自动展开扩展面板
@@ -189,6 +190,8 @@ interface PiChatPaneProps {
   onTogglePaneFullscreen?: () => void
   showSidebarButton?: boolean
   navigatePaneToSession?: (paneId: string, sessionId: string, directory?: string) => void
+  navigatePaneToSubagent?: (paneId: string, parentSessionId: string, childId: string, directory?: string) => void
+  clearPaneSubagent?: (paneId: string) => void
 }
 
 function textFromTimelineItem(item: unknown): string {
@@ -243,6 +246,8 @@ export function PiChatPane({
   onTogglePaneFullscreen,
   showSidebarButton = false,
   navigatePaneToSession,
+  navigatePaneToSubagent,
+  clearPaneSubagent,
 }: PiChatPaneProps) {
   const { t } = useTranslation(['chat', 'common'])
   const onEnterSessionRef = useRef(onEnterSession)
@@ -279,8 +284,10 @@ export function PiChatPane({
   const branch = usePiBranchData(sessionId)
   const branchError = usePiBranchError(sessionId)
   const state = usePiSessionRuntimeState(sessionId)
-  const openedSubagentChildId = useOpenedSubagentChildId()
-  const openedSubagentChild = openedSubagentChildId ? subagentStore.getChild(openedSubagentChildId) : undefined
+  const activeSubagentChildId = useOpenedSubagentChildId(paneId)
+  const openedSubagentChild = activeSubagentChildId
+    ? subagentStore.getChild(activeSubagentChildId, sessionId ?? undefined)
+    : undefined
   const visibleSubagentChild = openedSubagentChild?.parentSessionId === sessionId ? openedSubagentChild : undefined
   // 压缩中：优先用活动状态（worker 推送、已验证可靠），state.isCompacting 兜底
   const sessionEntry = useSessionActiveEntry(sessionId ?? '')
@@ -296,7 +303,7 @@ export function PiChatPane({
     if (!sessionId) return currentDirectory ?? ''
     return allSessions.find(s => s.id === sessionId)?.directory ?? currentDirectory ?? ''
   }, [sessionId, allSessions, currentDirectory])
-  const visibleSubagentSnapshot = useSubagentTranscript(visibleSubagentChild?.id, inputRootPath)
+  const visibleSubagentSnapshot = useSubagentTranscript(visibleSubagentChild?.id, inputRootPath, sessionId ?? undefined)
   // 只有服务端明确返回找不到会话时才显示“不存在”；网络、鉴权和服务端
   // 启动中的临时错误不能被误报成已删除。
   const sessionUnavailable = Boolean(sessionId && !branch && branchError && isSessionNotFoundError(branchError))
@@ -865,10 +872,12 @@ export function PiChatPane({
         parentItems: items,
         parentIsStreaming: isStreaming,
         parentHasMoreHistory: Boolean(branch?.hasMore),
+        childId: activeSubagentChildId ?? undefined,
         child: visibleSubagentChild,
         snapshot: visibleSubagentSnapshot,
       }),
     [
+      activeSubagentChildId,
       branch?.hasMore,
       isStreaming,
       items,
@@ -882,6 +891,10 @@ export function PiChatPane({
   const visibleSubagentExecution = useMemo(
     () => (visibleSubagentToolCallId ? findSubagentExecution(items, visibleSubagentToolCallId) : undefined),
     [items, visibleSubagentToolCallId],
+  )
+  const subagentHydrationExecutions = useMemo(
+    () => (activeSubagentChildId && !openedSubagentChild ? findSubagentExecutions(items) : []),
+    [activeSubagentChildId, items, openedSubagentChild],
   )
   const outlineEntries = useMemo(() => buildOutlineSourceEntries(chatView.items), [chatView.items])
   // Assume at-bottom on session remount so the scroll-to-bottom button
@@ -1512,19 +1525,25 @@ export function PiChatPane({
       options?: { agent?: string; variant?: string; delivery?: 'steer' | 'followUp' },
     ) => {
       const accepted = await handleSend(text, attachments, options)
-      if (accepted && chatView.readOnly) subagentStore.closeChild()
+      if (accepted && chatView.readOnly) {
+        if (clearPaneSubagent) clearPaneSubagent(paneId)
+        else subagentStore.closeChild(paneId)
+      }
       return accepted
     },
-    [chatView.readOnly, handleSend],
+    [chatView.readOnly, clearPaneSubagent, handleSend, paneId],
   )
 
   const handleComposerCommand = useCallback(
     async (command: string) => {
       const accepted = await handleCommand(command)
-      if (accepted && chatView.readOnly) subagentStore.closeChild()
+      if (accepted && chatView.readOnly) {
+        if (clearPaneSubagent) clearPaneSubagent(paneId)
+        else subagentStore.closeChild(paneId)
+      }
       return accepted
     },
-    [chatView.readOnly, handleCommand],
+    [chatView.readOnly, clearPaneSubagent, handleCommand, paneId],
   )
 
   // Image attachment capability from the current model's native input
@@ -1677,14 +1696,49 @@ export function PiChatPane({
   // ============================================
   const showCompactShell = displayMode === 'split' && !isPaneFullscreen
   const outerViewport = useChatViewportMaybe()
-
+  const handleCloseSubagent = useCallback(() => {
+    if (clearPaneSubagent) clearPaneSubagent(paneId)
+    else subagentStore.closeChild(paneId)
+  }, [clearPaneSubagent, paneId])
   const navigationCtx = useMemo<SessionNavigationContextValue>(
     () => ({
       navigateToSession: (sid, dir) => navigatePaneToSession?.(paneId, sid, dir),
       currentSessionId: sessionId,
       currentDirectory: currentDirectory ?? undefined,
+      paneId,
+      sessions: allSessions,
+      openSubagentChild: child => {
+        const parent = allSessions.find(candidate => candidate.id === child.parentSessionId) ?? {
+          id: child.parentSessionId || sessionId || '',
+          directory:
+            allSessions.find(candidate => candidate.id === child.parentSessionId)?.directory ?? currentDirectory ?? '',
+          title: '',
+          createdAt: 0,
+          updatedAt: 0,
+        }
+        if (!parent.id) return
+        openSubagentChild({
+          child,
+          parentSession: parent,
+          sessions: allSessions,
+          paneId,
+          navigateToSession: (sid, dir) => navigatePaneToSession?.(paneId, sid, dir),
+          navigateToSubagent: navigatePaneToSubagent
+            ? (parentSessionId, childId, dir) => navigatePaneToSubagent(paneId, parentSessionId, childId, dir)
+            : undefined,
+        })
+      },
+      closeSubagentChild: handleCloseSubagent,
     }),
-    [navigatePaneToSession, paneId, sessionId, currentDirectory],
+    [
+      allSessions,
+      handleCloseSubagent,
+      currentDirectory,
+      navigatePaneToSession,
+      navigatePaneToSubagent,
+      paneId,
+      sessionId,
+    ],
   )
 
   const chatContent = (
@@ -1699,6 +1753,12 @@ export function PiChatPane({
               selectedModelKey={selectedModelKey}
               onModelChange={handleModelChange}
               onOpenSidebar={onOpenSidebar}
+              onCloseSubagent={chatView.readOnly ? handleCloseSubagent : undefined}
+              subagentLabel={
+                chatView.readOnly
+                  ? visibleSubagentChild?.title || visibleSubagentChild?.agent || activeSubagentChildId || undefined
+                  : undefined
+              }
               onToggleRightPanel={onToggleRightPanel}
               onSplitPane={onSplitPane}
               isPaneFullscreen={isPaneFullscreen}
@@ -1860,6 +1920,15 @@ export function PiChatPane({
 
   const content = (
     <SessionNavigationContext.Provider value={navigationCtx}>
+      {sessionId &&
+        subagentHydrationExecutions.map(execution => (
+          <SubagentRunBridge
+            key={`subagent-hydration:${execution.call.id}`}
+            execution={execution}
+            parentSessionId={sessionId}
+            workspacePath={inputRootPath}
+          />
+        ))}
       {visibleSubagentExecution && sessionId ? (
         <SubagentRunBridge
           execution={visibleSubagentExecution}
@@ -1894,6 +1963,12 @@ export function PiChatPane({
             isPaneFullscreen={isPaneFullscreen}
             onTogglePaneFullscreen={onTogglePaneFullscreen}
             onFocus={handlePaneFocus}
+            onCloseSubagent={chatView.readOnly ? handleCloseSubagent : undefined}
+            subagentLabel={
+              chatView.readOnly
+                ? visibleSubagentChild?.title || visibleSubagentChild?.agent || activeSubagentChildId || undefined
+                : undefined
+            }
           />
         )}
         {chatContent}

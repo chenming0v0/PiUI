@@ -4,6 +4,7 @@ import {
   PanelRightIcon,
   PanelBottomIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   SidebarIcon,
   SplitHorizontalIcon,
   MaximizeIcon,
@@ -35,6 +36,8 @@ interface HeaderProps {
   isPaneFullscreen?: boolean
   onTogglePaneFullscreen?: () => void
   modelSelectorRef?: React.RefObject<ModelSelectorHandle | null>
+  onCloseSubagent?: () => void
+  subagentLabel?: string
 }
 
 interface SessionTitleControlProps {
@@ -98,20 +101,24 @@ function SessionTitleControl({
           }}
           className={inputClass}
         />
+      ) : canRename ? (
+        <button type="button" onClick={handleStartEdit} className={buttonClass} title={clickToRenameTitle}>
+          {sessionTitle}
+        </button>
       ) : (
-        canRename ? (
-          <button type="button" onClick={handleStartEdit} className={buttonClass} title={clickToRenameTitle}>
-            {sessionTitle}
-          </button>
-        ) : (
-          <span className={buttonClass.replace('cursor-text', 'cursor-default')}>{sessionTitle}</span>
-        )
+        <span className={buttonClass.replace('cursor-text', 'cursor-default')}>{sessionTitle}</span>
       )}
 
       {!isEditingTitle && onShare && (
         <>
           <div className={dividerClass} />
-          <button type="button" className={shareButtonClass} title={shareTitle} aria-label={shareTitle} onClick={onShare}>
+          <button
+            type="button"
+            className={shareButtonClass}
+            title={shareTitle}
+            aria-label={shareTitle}
+            onClick={onShare}
+          >
             <ChevronDownIcon size={12} />
           </button>
         </>
@@ -132,6 +139,8 @@ export function Header({
   isPaneFullscreen = false,
   onTogglePaneFullscreen,
   modelSelectorRef,
+  onCloseSubagent,
+  subagentLabel,
 }: HeaderProps) {
   const { t } = useTranslation('chat')
   const currentSessionTitle = usePiSessionTitle(sessionId)
@@ -221,6 +230,24 @@ export function Header({
       className={`mobile-safe-topbar-14 flex justify-between items-center z-20 bg-bg-100 transition-colors duration-200 relative ${isCompact ? 'px-2' : 'px-4'}`}
     >
       <div className="flex items-center gap-2 min-w-0 shrink-1 z-20">
+        {onCloseSubagent && (
+          <IconButton
+            aria-label={t('header.closeSubagent', { defaultValue: 'Back to parent session' })}
+            onClick={onCloseSubagent}
+            title={t('header.closeSubagent', { defaultValue: 'Back to parent session' })}
+            className="text-accent-main-100 hover:bg-bg-200/50"
+          >
+            <ChevronLeftIcon size={16} />
+          </IconButton>
+        )}
+        {subagentLabel && (
+          <span
+            className="max-w-[180px] truncate text-[length:var(--fs-xs)] text-accent-main-100"
+            title={subagentLabel}
+          >
+            {subagentLabel}
+          </span>
+        )}
         {interaction.sidebarBehavior === 'overlay' && onOpenSidebar && (
           <IconButton
             aria-label={t('header.openSidebar')}
@@ -290,8 +317,10 @@ export function Header({
         </div>
       </div>
 
-
-      <div data-chat-header-shadow className="absolute top-full left-0 right-0 h-8 bg-gradient-to-b from-bg-100 to-transparent pointer-events-none z-10" />
+      <div
+        data-chat-header-shadow
+        className="absolute top-full left-0 right-0 h-8 bg-gradient-to-b from-bg-100 to-transparent pointer-events-none z-10"
+      />
     </div>
   )
 }
