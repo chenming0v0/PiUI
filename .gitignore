@@ -46,3 +46,5 @@ packages/app/public/material-icons/
 
 # Packaged desktop runtime
 dist-desktop/
+
+temp/
