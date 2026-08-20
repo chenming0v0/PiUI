@@ -37,7 +37,6 @@ interface HeaderProps {
   onTogglePaneFullscreen?: () => void
   modelSelectorRef?: React.RefObject<ModelSelectorHandle | null>
   onCloseSubagent?: () => void
-  subagentLabel?: string
 }
 
 interface SessionTitleControlProps {
@@ -140,7 +139,6 @@ export function Header({
   onTogglePaneFullscreen,
   modelSelectorRef,
   onCloseSubagent,
-  subagentLabel,
 }: HeaderProps) {
   const { t } = useTranslation('chat')
   const currentSessionTitle = usePiSessionTitle(sessionId)
@@ -239,14 +237,6 @@ export function Header({
           >
             <ChevronLeftIcon size={16} />
           </IconButton>
-        )}
-        {subagentLabel && (
-          <span
-            className="max-w-[180px] truncate text-[length:var(--fs-xs)] text-accent-main-100"
-            title={subagentLabel}
-          >
-            {subagentLabel}
-          </span>
         )}
         {interaction.sidebarBehavior === 'overlay' && onOpenSidebar && (
           <IconButton

@@ -47,7 +47,6 @@ interface PaneHeaderProps {
   onTogglePaneFullscreen?: () => void
   onFocus: () => void
   onCloseSubagent?: () => void
-  subagentLabel?: string
 }
 
 export function PaneHeader({
@@ -63,7 +62,6 @@ export function PaneHeader({
   onTogglePaneFullscreen,
   onFocus,
   onCloseSubagent,
-  subagentLabel,
 }: PaneHeaderProps) {
   const { t } = useTranslation('chat')
   const viewport = useChatViewport()
@@ -187,14 +185,6 @@ export function PaneHeader({
           >
             <ChevronLeftIcon size={14} />
           </IconButton>
-        )}
-        {subagentLabel && (
-          <span
-            className="max-w-[150px] truncate px-1.5 text-[length:var(--fs-xs)] text-accent-main-100"
-            title={subagentLabel}
-          >
-            {subagentLabel}
-          </span>
         )}
         {isEditing ? (
           <input

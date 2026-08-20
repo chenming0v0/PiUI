@@ -1754,11 +1754,6 @@ export function PiChatPane({
               onModelChange={handleModelChange}
               onOpenSidebar={onOpenSidebar}
               onCloseSubagent={chatView.readOnly ? handleCloseSubagent : undefined}
-              subagentLabel={
-                chatView.readOnly
-                  ? visibleSubagentChild?.title || visibleSubagentChild?.agent || activeSubagentChildId || undefined
-                  : undefined
-              }
               onToggleRightPanel={onToggleRightPanel}
               onSplitPane={onSplitPane}
               isPaneFullscreen={isPaneFullscreen}
@@ -1964,11 +1959,6 @@ export function PiChatPane({
             onTogglePaneFullscreen={onTogglePaneFullscreen}
             onFocus={handlePaneFocus}
             onCloseSubagent={chatView.readOnly ? handleCloseSubagent : undefined}
-            subagentLabel={
-              chatView.readOnly
-                ? visibleSubagentChild?.title || visibleSubagentChild?.agent || activeSubagentChildId || undefined
-                : undefined
-            }
           />
         )}
         {chatContent}
