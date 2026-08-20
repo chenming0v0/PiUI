@@ -91,7 +91,14 @@ import {
   saveModelVariantPref,
   setPreferredModelKey,
 } from '../../utils/modelUtils'
-import { findSubagentExecution, findSubagentExecutions, resolveSubagentChatView } from './subagentChatView'
+import {
+  findSubagentExecution,
+  findSubagentExecutions,
+  resolveSubagentChatView,
+  resolveSubagentRun,
+  shouldCloseUnresolvedSubagentTarget,
+  subagentRunIdFromChildId,
+} from './subagentChatView'
 
 const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 // 这些命令自带界面（选择器/设置/面板），执行后不自动展开扩展面板
@@ -896,6 +903,31 @@ export function PiChatPane({
     () => (activeSubagentChildId && !openedSubagentChild ? findSubagentExecutions(items) : []),
     [activeSubagentChildId, items, openedSubagentChild],
   )
+  const unresolvedSubagentRun = useMemo(
+    () =>
+      sessionId && activeSubagentChildId && !openedSubagentChild
+        ? (subagentStore.getRun(sessionId, subagentRunIdFromChildId(activeSubagentChildId)) ??
+          resolveSubagentRun(items, sessionId, activeSubagentChildId))
+        : undefined,
+    [activeSubagentChildId, items, openedSubagentChild, sessionId],
+  )
+  const hasLoadedParentTimeline = Boolean(branch)
+  useEffect(() => {
+    if (!hasLoadedParentTimeline || !activeSubagentChildId || openedSubagentChild) return
+    if (
+      unresolvedSubagentRun &&
+      !shouldCloseUnresolvedSubagentTarget(activeSubagentChildId, unresolvedSubagentRun)
+    )
+      return
+    if (clearPaneSubagent) clearPaneSubagent(paneId)
+    else subagentStore.closeChild(paneId)
+  }, [
+    activeSubagentChildId,
+    hasLoadedParentTimeline,
+    openedSubagentChild,
+    paneId,
+    unresolvedSubagentRun,
+  ])
   const outlineEntries = useMemo(() => buildOutlineSourceEntries(chatView.items), [chatView.items])
   // Assume at-bottom on session remount so the scroll-to-bottom button
   // doesn't flash.（渲染期间调整 state，避免 effect 级联渲染）

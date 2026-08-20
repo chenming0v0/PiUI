@@ -10,7 +10,11 @@ import { serverStore } from '../../../store/serverStore'
 import { useTheme } from '../../../hooks/useTheme'
 import { formatToolName, formatDuration } from '../../../utils/formatUtils'
 import { useUiDisclosureState } from '../../../utils/uiDisclosureState'
-import { isSubagentManagementExecution, isSubagentToolName } from '../../../pi/subagents/normalize'
+import {
+  firstSubagentDisplayString,
+  isSubagentManagementExecution,
+  isSubagentToolName,
+} from '../../../pi/subagents/normalize'
 import {
   getToolIcon,
   extractToolData,
@@ -563,7 +567,7 @@ function extractToolTitle(toolName: string, execution: PiToolExecution): string 
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
   const args = input as Record<string, unknown>
   if (isSubagentToolName(toolName)) {
-    return firstString(args.description, args.task, args.prompt)
+    return firstSubagentDisplayString(args.description, args.task, args.prompt, args.agent)
   }
   switch (toolName) {
     case 'bash':
@@ -582,10 +586,6 @@ function extractToolTitle(toolName: string, execution: PiToolExecution): string 
     default:
       return typeof args.description === 'string' ? args.description : undefined
   }
-}
-
-function firstString(...values: unknown[]): string | undefined {
-  return values.find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim()
 }
 
 // ============================================

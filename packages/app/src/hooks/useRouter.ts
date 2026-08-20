@@ -155,9 +155,14 @@ export function useRouter() {
   }, [writeRoute])
 
   const replaceSession = useCallback(
-    (sessionId: string | null, directory?: string, subagentId: string | null = null) => {
+    (sessionId: string | null, directory?: string | null, subagentId: string | null = null) => {
       const currentRoute = getSnapshot()
-      const dir = directory !== undefined ? normalizeToForwardSlash(directory) || undefined : currentRoute.directory
+      const dir =
+        directory === null
+          ? undefined
+          : directory !== undefined
+            ? normalizeToForwardSlash(directory) || undefined
+            : currentRoute.directory
       writeRoute({ sessionId, directory: dir, subagentId: sessionId ? subagentId : null }, true)
     },
     [writeRoute],

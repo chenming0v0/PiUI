@@ -16,7 +16,11 @@ import { useUiDisclosureState } from '../../../../utils/uiDisclosureState'
 import type { ToolRendererProps } from '../types'
 import { MessageExpandPanel, useMessageExpandRender } from '../../messageExpand'
 import { SubagentTranscriptView as SharedSubagentTranscriptView } from '../../SubagentTranscript'
-import { isSubagentManagementExecution } from '../../../../pi/subagents/normalize'
+import {
+  isSubagentManagementExecution,
+  firstSubagentDisplayString,
+  subagentChildLabel,
+} from '../../../../pi/subagents/normalize'
 import { openSubagentChild } from '../../../../pi/subagents/navigation'
 
 // Keep the renderer export stable for existing consumers while sharing the
@@ -272,7 +276,7 @@ const SubagentTaskRenderer = memo(function SubagentTaskRenderer({
     [openChildFromNavigation, navigateToSession, currentSessionId, currentDirectory, sessions, paneId],
   )
   const input = execution.call.arguments as Record<string, unknown> | undefined
-  const prompt = typeof input?.prompt === 'string' ? input.prompt : ''
+  const prompt = firstSubagentDisplayString(input?.prompt, input?.task, input?.description) ?? ''
   const resultOutput = execution.result?.content
     .filter(
       (block): block is Extract<NonNullable<typeof execution.result>['content'][number], { type: 'text' }> =>
@@ -306,6 +310,9 @@ const SubagentTaskRenderer = memo(function SubagentTaskRenderer({
         </div>
       )}
 
+      {run?.children.length === 0 && (run.status === 'running' || run.status === 'pending') && (
+        <div className="text-[length:var(--fs-xs)] text-text-500 italic py-1">{t('task.waitingForResponse')}</div>
+      )}
       {run?.children.length === 0 && resultOutput && (
         <ContentBlock
           label={t('task.result')}
@@ -351,7 +358,8 @@ const SubagentChildTask = memo(function SubagentChildTask({
   const transcript = snapshot?.transcript
   const hasTranscriptRecords = Boolean(transcript?.records.length)
   const hasTranscriptWarnings = Boolean(transcript?.warnings.length)
-
+  const displayPrompt = firstSubagentDisplayString(prompt, child.title, child.agent)
+  const hasTranscriptSource = Boolean(child.transcriptPath || child.sessionFile)
   useEffect(() => {
     if (selected || isRunning) setExpanded(true)
   }, [isRunning, selected])
@@ -375,7 +383,7 @@ const SubagentChildTask = memo(function SubagentChildTask({
     <div ref={rootRef} className="min-w-0">
       <TaskHeader
         agentType={child.agent}
-        description={child.title || t('task.subtask')}
+        description={subagentChildLabel(child)}
         status={childStatusForHeader(child.status)}
         expanded={expanded}
         headerRef={headerRef}
@@ -386,13 +394,13 @@ const SubagentChildTask = memo(function SubagentChildTask({
       <MessageExpandPanel open={expanded} innerClassName="overflow-hidden">
         {shouldRenderBody && (
           <div className="pt-2 space-y-3 min-w-0">
-            {prompt && (
+            {displayPrompt && (
               <div className="text-[length:var(--fs-xs)] text-text-500 leading-relaxed whitespace-nowrap overflow-hidden text-ellipsis">
-                {prompt}
+                {displayPrompt}
               </div>
             )}
 
-            {prompt && (hasTranscriptRecords || hasTranscriptWarnings || child.transcriptPath || child.sessionFile) && (
+            {displayPrompt && (hasTranscriptRecords || hasTranscriptWarnings || hasTranscriptSource) && (
               <hr className="border-border-200/30" />
             )}
 
@@ -408,7 +416,7 @@ const SubagentChildTask = memo(function SubagentChildTask({
                 stateKey={stateKey}
                 maxHeight={transcriptMaxHeight}
               />
-            ) : child.transcriptPath || child.sessionFile ? (
+            ) : hasTranscriptSource || isRunning ? (
               <div className="text-[length:var(--fs-xs)] text-text-500 italic py-1">{t('task.waitingForResponse')}</div>
             ) : null}
 

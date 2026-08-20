@@ -6,6 +6,7 @@ import { SessionListItem } from '../../sessions'
 import { flattenSessionHierarchy } from '../../../pi/sessionHierarchy'
 import { subagentStore } from '../../../pi/subagents/store'
 import { openSubagentChild } from '../../../pi/subagents/navigation'
+import { subagentChildLabel } from '../../../pi/subagents/normalize'
 import { SessionContext } from '../../../contexts/SessionContext.shared'
 import { useSessionNavigation } from '../../../contexts/SessionNavigationContext'
 import { useSubagentStoreVersion } from '../../../pi/subagents/useSubagentRun'
@@ -149,8 +150,8 @@ function virtualSession(parent: UiSession, child: SubagentChild): UiSession {
   return {
     id: child.id,
     directory: parent.directory,
-    title: child.title || child.agent,
-    firstMessage: child.title,
+    title: subagentChildLabel(child),
+    firstMessage: subagentChildLabel(child),
     createdAt: updatedAt,
     updatedAt,
     path: child.sessionFile,

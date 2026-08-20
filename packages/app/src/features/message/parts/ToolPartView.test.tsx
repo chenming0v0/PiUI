@@ -59,7 +59,7 @@ vi.mock('../../../store/serverStore', () => ({
 vi.mock('../tools', () => ({
   getToolIcon: () => <span data-testid="tool-icon">icon</span>,
   extractToolData: () => ({}),
-  getToolConfig: (name: string) => name === 'subagent' ? { renderer: taskRendererMock } : undefined,
+  getToolConfig: (name: string) => (name === 'subagent' ? { renderer: taskRendererMock } : undefined),
   DefaultRenderer: () => null,
   TodoRenderer: () => null,
   TaskRenderer: taskRendererMock,
@@ -77,13 +77,13 @@ function createRunningExecution(): PiToolExecution {
   }
 }
 
-function createCompletedSubagentExecution(): PiToolExecution {
+function createCompletedSubagentExecution(task = 'Inspect the codebase'): PiToolExecution {
   return {
     call: {
       type: 'toolCall',
       id: 'subagent-call-1',
       name: 'subagent',
-      arguments: { agent: 'scout', task: 'Inspect the codebase' },
+      arguments: { agent: 'scout', task },
     },
     result: {
       role: 'toolResult',
@@ -198,5 +198,18 @@ describe('ToolPartView subagent labels', () => {
     )
     expect(screen.getByText('Subagent status')).toBeInTheDocument()
     expect(screen.queryByText('Task')).not.toBeInTheDocument()
+  })
+
+  it('hides Nico prompt redaction sentinels from the outer Task title', () => {
+    render(
+      <ToolPartView
+        execution={createCompletedSubagentExecution('[prompt redacted]')}
+        partKey="tool-redacted"
+        compact
+      />,
+    )
+
+    expect(screen.getByText('scout')).toBeInTheDocument()
+    expect(screen.queryByText('[prompt redacted]')).not.toBeInTheDocument()
   })
 })

@@ -101,6 +101,20 @@ describe('SessionChildrenSlot virtual subagents', () => {
     expect(onSelect).toHaveBeenCalledWith(parent)
   })
 
+  it('does not render a virtual row for a child without transcript or result evidence', () => {
+    subagentStore.upsertRun({
+      ...run(),
+      children: [{ ...run().children[0], sessionFile: undefined }],
+    })
+
+    const { container } = render(
+      <SessionChildrenSlot parentSession={parent} selectedSessionId={parent.id} onSelect={() => undefined} />,
+    )
+
+    expect(container).toBeEmptyDOMElement()
+    expect(screen.queryByTestId('session-run-1:0')).not.toBeInTheDocument()
+  })
+
   it('deduplicates a virtual child when the real child session is listed', () => {
     subagentStore.upsertRun(run('completed'))
     const realChild: UiSession = {

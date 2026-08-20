@@ -71,6 +71,7 @@ function App() {
     navigateToSubagent: navigateRouteToSubagent,
     navigateHome: navigateRouteHome,
     replaceSession,
+    replaceSubagent,
   } = router
   const { currentDirectory, savedDirectories, sidebarExpanded, setSidebarExpanded } = useDirectory()
   const { sessions } = useSessionContext()
@@ -153,6 +154,7 @@ function App() {
       const detail = (event as CustomEvent<{ sourceSessionId?: string; targetSessionId?: string; targetCwd?: string }>)
         .detail
       if (!detail?.sourceSessionId || !detail.targetSessionId) return
+      subagentStore.closeChildrenForParent(detail.sourceSessionId)
       paneLayoutStore.remapSession(detail.sourceSessionId, detail.targetSessionId)
       if (routeSessionId === detail.sourceSessionId) {
         navigateRouteToSession(detail.targetSessionId, detail.targetCwd ?? routeDirectory)
@@ -236,7 +238,11 @@ function App() {
       return
 
     subagentRouteOwnerPaneIdRef.current = focusedPaneId
-    replaceSession(paneLayout.focusedSessionId, focusedRouteDirectory, focusedSubagentId)
+    replaceSession(
+      paneLayout.focusedSessionId,
+      currentDirectory === undefined ? null : focusedRouteDirectory,
+      focusedSubagentId,
+    )
   }, [
     focusedPaneId,
     paneLayout.focusedSessionId,
@@ -246,6 +252,7 @@ function App() {
     replaceSession,
     focusedRouteDirectory,
     focusedSubagentId,
+    currentDirectory,
   ])
 
   const navigatePaneToSession = useCallback(
@@ -274,13 +281,20 @@ function App() {
       subagentStore.closeChild(paneId)
       paneLayoutStore.focusPane(paneId)
       const paneSessionId = paneLayoutStore.findLeaf(paneId)?.sessionId ?? null
-      const paneDirectory = paneSessionId
-        ? sessions.find(session => session.id === paneSessionId)?.directory
-        : undefined
+      const paneDirectory =
+        currentDirectory === undefined
+          ? null
+          : paneSessionId
+            ? sessions.find(session => session.id === paneSessionId)?.directory
+            : undefined
       subagentRouteOwnerPaneIdRef.current = paneId
-      replaceSession(paneSessionId, paneDirectory, null)
+      if (paneSessionId === routeSessionId) {
+        replaceSubagent(null)
+      } else {
+        replaceSession(paneSessionId, paneDirectory, null)
+      }
     },
-    [replaceSession, sessions],
+    [currentDirectory, replaceSession, replaceSubagent, routeSessionId, sessions],
   )
 
   const navigatePaneHome = useCallback(

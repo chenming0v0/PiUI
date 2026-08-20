@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { subagentStore } from './store'
+import { subagentStore, isDiscoverableSubagentChild } from './store'
 import type { SubagentRun } from './types'
 
 function run(status: SubagentRun['status'] = 'running'): SubagentRun {
@@ -159,7 +159,87 @@ describe('subagentStore', () => {
     expect(subagentStore.getOpenedChildId('pane-a')).toBeNull()
     expect(subagentStore.getOpenedChildId('pane-b')).toBe('run-2:0')
   })
+  it('clears child targets for every pane when a parent session is replaced', () => {
+    subagentStore.upsertRun(run())
+    subagentStore.upsertRun({
+      ...run(),
+      id: 'run-2',
+      toolCallId: 'call-2',
+      parentSessionId: 'parent-2',
+      children: [{ ...run().children[0], id: 'run-2:0', toolCallId: 'call-2', parentSessionId: 'parent-2' }],
+    })
 
+    subagentStore.openChild('run-1:0', 'parent-1', 'pane-a')
+    subagentStore.openChild('run-1:0', 'parent-1', 'pane-b')
+    subagentStore.openChild('run-2:0', 'parent-2', 'pane-c')
+
+    subagentStore.closeChildrenForParent('parent-1')
+
+    expect(subagentStore.getOpenedChildId('pane-a')).toBeNull()
+    expect(subagentStore.getOpenedChildId('pane-b')).toBeNull()
+    expect(subagentStore.getOpenedChildId('pane-c')).toBe('run-2:0')
+  })
+
+  it('only exposes children with content evidence as virtual sessions', () => {
+    const placeholder = run().children[0]
+    expect(isDiscoverableSubagentChild(placeholder)).toBe(false)
+
+    subagentStore.upsertRun(run())
+    expect(subagentStore.getVirtualChildren('parent-1')).toEqual([])
+
+    for (const evidence of [
+      { sessionFile: 'C:\\sessions\\child.jsonl' },
+      { transcriptPath: 'C:\\artifacts\\child.jsonl' },
+      { output: 'Done' },
+      {
+        inlineTranscript: {
+          source: 'session' as const,
+          warnings: [],
+          records: [{ kind: 'message' as const, message: { role: 'assistant' as const, content: 'Done' } }],
+        },
+      },
+    ]) {
+      subagentStore.clearAll()
+      subagentStore.upsertRun({
+        ...run('completed'),
+        children: [{ ...run('completed').children[0], ...evidence }],
+      })
+      expect(subagentStore.getVirtualChildren('parent-1')).toHaveLength(1)
+    }
+  })
+
+  it('does not expose an error-only placeholder as a virtual session', () => {
+    subagentStore.upsertRun({
+      ...run('failed'),
+      mode: 'workflow',
+      children: [{ ...run('failed').children[0], agent: 'main', title: 'main', error: 'Unknown agent: explore' }],
+    })
+
+    expect(subagentStore.getVirtualChildren('parent-1')).toEqual([])
+    expect(subagentStore.getChild('run-1:0')).toMatchObject({ error: 'Unknown agent: explore' })
+  })
+
+  it('never exposes a standalone management run as a virtual session', () => {
+    subagentStore.upsertRun({
+      ...run('completed'),
+      id: 'wait-call',
+      toolCallId: 'call-wait',
+      toolName: 'subagent_wait',
+      management: true,
+      children: [
+        {
+          ...run('completed').children[0],
+          id: 'wait-call:0',
+          toolCallId: 'call-wait',
+          transcriptPath: 'C:\\artifacts\\child.jsonl',
+          output: 'Done',
+        },
+      ],
+    })
+
+    expect(subagentStore.getChildren('parent-1')).toHaveLength(1)
+    expect(subagentStore.getVirtualChildren('parent-1')).toEqual([])
+  })
   it('deduplicates a virtual child when a real session uses the same canonical path', () => {
     subagentStore.upsertRun({
       ...run(),

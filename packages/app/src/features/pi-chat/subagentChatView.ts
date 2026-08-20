@@ -2,8 +2,8 @@ import type { PiTimelineItem, PiToolExecution } from '../../pi/domain'
 import type { SubagentTranscriptSnapshot } from '../../pi/subagents/store'
 import { buildSubagentTimeline } from '../../pi/subagents/timeline'
 import type { SubagentTranscript } from '../../pi/subagents/transcript'
-import type { SubagentChild } from '../../pi/subagents/types'
-import { isSubagentToolName } from '../../pi/subagents/normalize'
+import type { SubagentChild, SubagentRun } from '../../pi/subagents/types'
+import { isSubagentToolName, normalizeSubagentExecution } from '../../pi/subagents/normalize'
 
 export type PiChatDisplayView = {
   mode: 'parent' | 'subagent'
@@ -25,6 +25,39 @@ type ResolveSubagentChatViewOptions = {
   childId?: string
   child?: SubagentChild
   snapshot?: SubagentTranscriptSnapshot
+}
+
+export function subagentRunIdFromChildId(childId: string): string {
+  const separatorIndex = childId.lastIndexOf(':')
+  if (separatorIndex <= 0 || !/^\d+$/.test(childId.slice(separatorIndex + 1))) return childId
+  return childId.slice(0, separatorIndex)
+}
+
+export function shouldCloseUnresolvedSubagentTarget(
+  childId: string | undefined,
+  run: Pick<SubagentRun, 'status' | 'children'> | undefined,
+): boolean {
+  if (!childId || !run || run.status === 'pending' || run.status === 'running' || run.status === 'paused') return false
+  return !run.children.some(child => child.id === childId)
+}
+
+export function resolveSubagentRun(
+  items: PiTimelineItem[],
+  parentSessionId: string,
+  childId: string,
+): SubagentRun | undefined {
+  const runId = subagentRunIdFromChildId(childId)
+  for (const execution of findSubagentExecutions(items)) {
+    const run = normalizeSubagentExecution({
+      toolName: execution.call.name,
+      toolCallId: execution.call.id,
+      parentSessionId,
+      arguments: execution.call.arguments,
+      result: execution.result,
+    })
+    if (run?.id === runId) return run
+  }
+  return undefined
 }
 
 export function findSubagentExecution(items: PiTimelineItem[], toolCallId: string): PiToolExecution | undefined {

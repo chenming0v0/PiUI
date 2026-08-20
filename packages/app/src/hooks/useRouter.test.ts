@@ -37,6 +37,33 @@ describe('useRouter virtual subagent routes', () => {
     expect(window.location.hash).not.toContain('subagent=')
   })
 
+  it('clears only the virtual selector when returning to the parent session', () => {
+    const { result } = renderHook(() => useRouter())
+
+    act(() => {
+      result.current.navigateToSubagent('parent', 'run-1:0', 'C:/repo')
+      result.current.replaceSubagent(null)
+    })
+
+    expect(result.current.sessionId).toBe('parent')
+    expect(result.current.directory).toBe('C:/repo')
+    expect(result.current.subagentId).toBeNull()
+    expect(window.location.hash).toBe('#/session/parent?dir=C%3A%2Frepo')
+  })
+
+  it('can explicitly clear a stale directory while replacing a session route', () => {
+    const { result } = renderHook(() => useRouter())
+
+    act(() => {
+      result.current.navigateToSession('parent', 'C:/repo')
+      result.current.replaceSession('parent', null, null)
+    })
+
+    expect(result.current.sessionId).toBe('parent')
+    expect(result.current.directory).toBeUndefined()
+    expect(window.location.hash).toBe('#/session/parent')
+  })
+
   it('restores the child selector from a hash change', () => {
     const { result } = renderHook(() => useRouter())
 

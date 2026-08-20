@@ -21,6 +21,24 @@ const SUBAGENT_TOOL_NAMES = new Set([
   'subagent_consult',
 ])
 
+export function isSubagentRedactedText(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  return /^(?:\[|<)(?:prompt|task|goal)?\s*redacted(?:\]|>)$/i.test(value.trim())
+}
+
+export function firstSubagentDisplayString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const text = value.trim()
+    if (text && !isSubagentRedactedText(text)) return text
+  }
+  return undefined
+}
+
+export function subagentChildLabel(child: Pick<SubagentChild, 'title' | 'agent'>): string {
+  return firstSubagentDisplayString(child.title, child.agent) ?? 'Subagent'
+}
+
 const MANAGEMENT_TOOL_NAMES = new Set([
   'get_subagent_result',
   'steer_subagent',
@@ -81,30 +99,34 @@ export function normalizeSubagentExecution(input: NormalizeSubagentExecutionInpu
   const explicitStatus = normalizedStatus(firstString(details.state, details.status))
   const runError = firstString(details.error, details.errorMessage)
 
-  const resultChildren = array(details.results).map((value, index) =>
-    childFromRecord({
-      value,
-      index,
-      runId,
-      input,
-      args,
-      asyncDir,
-      resultText,
-      terminalResult: Boolean(input.result),
-    }),
-  )
-  const progressChildren = array(details.progress).map((value, index) =>
-    childFromRecord({
-      value,
-      index,
-      runId,
-      input,
-      args,
-      asyncDir,
-      resultText: undefined,
-      terminalResult: false,
-    }),
-  )
+  const resultChildren = management
+    ? []
+    : array(details.results).map((value, index) =>
+        childFromRecord({
+          value,
+          index,
+          runId,
+          input,
+          args,
+          asyncDir,
+          resultText,
+          terminalResult: Boolean(input.result),
+        }),
+      )
+  const progressChildren = management
+    ? []
+    : array(details.progress).map((value, index) =>
+        childFromRecord({
+          value,
+          index,
+          runId,
+          input,
+          args,
+          asyncDir,
+          resultText: undefined,
+          terminalResult: false,
+        }),
+      )
   const completionChildren = completionRecords(details, input, args)
   let children = mergeChildren([...resultChildren, ...progressChildren, ...completionChildren])
 
@@ -239,8 +261,8 @@ function consultChildFromDetails(
   const value = {
     ...options.details,
     ...child,
-    agent: firstString(options.details.agent, options.args.agent),
-    task: firstString(options.args.task),
+    agent: firstSubagentDisplayString(options.details.agent, options.args.agent),
+    task: firstSubagentDisplayString(options.args.task),
     status: firstString(progress.phase),
     currentTool: firstString(latestTool?.name),
     currentPath: consultActivityPath(record(latestTool?.args)),
@@ -294,7 +316,7 @@ function consultInlineTranscript(
   output: string | undefined,
 ): SubagentTranscript {
   const records: SubagentTranscript['records'] = []
-  const task = firstString(args.task)
+  const task = firstSubagentDisplayString(args.task)
   if (task) {
     records.push({
       kind: 'message',
@@ -356,9 +378,28 @@ function childFromRecord(options: ChildInput): SubagentChild {
   const index = integer(value.index) ?? options.index
   const childRunId = firstString(value.runId, value.id, options.controlRunId, options.runId) ?? options.runId
   const agent =
-    firstString(value.agent, value.name, value.displayName, options.args.agent, options.args.subagent_type) ??
-    'subagent'
-  const title = firstString(value.task, value.description, value.label, value.title) ?? executionTitle(options.args)
+    firstSubagentDisplayString(
+      value.agent,
+      value.name,
+      value.displayName,
+      options.args.agent,
+      options.args.subagent_type,
+    ) ?? 'subagent'
+  const title =
+    firstSubagentDisplayString(
+      value.task,
+      value.description,
+      value.label,
+      value.title,
+      value.agent,
+      value.name,
+      value.displayName,
+      options.args.task,
+      options.args.description,
+      options.args.prompt,
+      options.args.agent,
+      options.args.subagent_type,
+    ) ?? 'Subagent'
   const explicitOutput = firstString(value.finalOutput, value.output, value.summary, value.result)
   // The parent tool result of an async launch is an acknowledgement
   // (`Async workflow [id] ...`), not the child's answer. Only a terminal
@@ -536,7 +577,10 @@ function isManagementExecution(toolName: string, args: Record<string, unknown>):
 }
 
 function executionTitle(args: Record<string, unknown>): string {
-  return firstString(args.task, args.description, args.prompt, args.goal, args.label, args.agent) ?? 'Subagent'
+  return (
+    firstSubagentDisplayString(args.task, args.description, args.prompt, args.goal, args.label, args.agent) ??
+    'Subagent'
+  )
 }
 
 function toolResultText(result: SubagentToolResultLike | undefined): string | undefined {

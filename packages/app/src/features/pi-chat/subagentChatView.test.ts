@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { PiTimelineItem } from '../../pi/domain'
 import type { SubagentTranscriptSnapshot } from '../../pi/subagents/store'
 import type { SubagentChild } from '../../pi/subagents/types'
-import { findSubagentExecution, findSubagentExecutions, resolveSubagentChatView } from './subagentChatView'
+import {
+  findSubagentExecution,
+  findSubagentExecutions,
+  resolveSubagentChatView,
+  resolveSubagentRun,
+  shouldCloseUnresolvedSubagentTarget,
+  subagentRunIdFromChildId,
+} from './subagentChatView'
 
 const child: SubagentChild = {
   id: 'run-1:0',
@@ -92,6 +99,66 @@ describe('resolveSubagentChatView', () => {
       hasMoreHistory: true,
       readOnly: false,
     })
+  })
+
+  it('closes a stale URL target only after its run terminates without that child', () => {
+    expect(subagentRunIdFromChildId('cf92f17a-f35d-4ce1-ab16-0f8865cfa7ce:0')).toBe(
+      'cf92f17a-f35d-4ce1-ab16-0f8865cfa7ce',
+    )
+    expect(subagentRunIdFromChildId('child-without-index')).toBe('child-without-index')
+
+    expect(
+      shouldCloseUnresolvedSubagentTarget('run-1:0', {
+        status: 'running',
+        children: [],
+      }),
+    ).toBe(false)
+    expect(
+      shouldCloseUnresolvedSubagentTarget('run-1:0', {
+        status: 'failed',
+        children: [],
+      }),
+    ).toBe(true)
+    expect(
+      shouldCloseUnresolvedSubagentTarget('run-1:0', {
+        status: 'failed',
+        children: [child],
+      }),
+    ).toBe(false)
+    const failedItems = [
+      {
+        kind: 'assistant_message',
+        entryId: 'assistant-failed',
+        timestamp: 1,
+        blocks: [
+          {
+            type: 'toolCall',
+            id: 'cf92f17a-f35d-4ce1-ab16-0f8865cfa7ce',
+            name: 'subagent',
+            arguments: { workflowScript: 'run main' },
+          },
+        ],
+        toolResults: {
+          'cf92f17a-f35d-4ce1-ab16-0f8865cfa7ce': {
+            toolCallId: 'cf92f17a-f35d-4ce1-ab16-0f8865cfa7ce',
+            details: {
+              runId: 'cf92f17a-f35d-4ce1-ab16-0f8865cfa7ce',
+              mode: 'workflow',
+              status: 'failed',
+              error: 'Unknown agent: explore',
+              steps: [],
+            },
+          },
+        },
+      },
+    ] as unknown as PiTimelineItem[]
+    expect(
+      resolveSubagentRun(
+        failedItems,
+        'parent-1',
+        'cf92f17a-f35d-4ce1-ab16-0f8865cfa7ce:0',
+      ),
+    ).toMatchObject({ status: 'failed', children: [] })
   })
 
   it('finds the parent tool execution that owns an opened virtual child', () => {

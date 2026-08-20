@@ -150,6 +150,47 @@ describe('SubagentTranscriptView', () => {
 })
 
 describe('TaskRenderer pi-subagents layout', () => {
+  it('shows a root waiting state while a workflow has no child records yet', () => {
+    subagentHooks.useSubagentRun.mockReturnValue({
+      error: null,
+      run: {
+        id: 'workflow-1',
+        toolCallId: 'call-workflow',
+        parentSessionId: 'parent-session',
+        toolName: 'subagent',
+        title: 'reviewer',
+        mode: 'workflow',
+        status: 'running',
+        management: false,
+        background: true,
+        children: [],
+      },
+    })
+    subagentHooks.useSubagentTranscript.mockReturnValue(undefined)
+
+    const execution: PiToolExecution = {
+      call: {
+        type: 'toolCall',
+        id: 'call-workflow',
+        name: 'subagent',
+        arguments: { agent: 'reviewer', task: '[prompt redacted]' },
+      },
+    }
+
+    render(
+      <FullscreenProvider>
+        <SessionNavigationContext.Provider
+          value={{ navigateToSession: vi.fn(), currentSessionId: 'parent-session', currentDirectory: 'C:\\repo' }}
+        >
+          <TaskRenderer execution={execution} partKey="workflow-pending" data={{}} />
+        </SessionNavigationContext.Provider>
+      </FullscreenProvider>,
+    )
+
+    expect(screen.getByText('task.waitingForResponse')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'task.openSession' })).not.toBeInTheDocument()
+  })
+
   it('opens the virtual child from the task jump button', () => {
     subagentHooks.useSubagentRun.mockReturnValue({
       error: null,
@@ -219,19 +260,66 @@ describe('TaskRenderer pi-subagents layout', () => {
     subagentHooks.useSubagentRun.mockReturnValue({
       error: null,
       run: {
-        id: 'agent-real', toolCallId: 'call-real', parentSessionId: 'parent-session', toolName: 'agent',
-        title: 'Inspect', mode: 'single', status: 'completed', management: false, background: false,
-        children: [{ id: 'agent-real:0', runId: 'child-control', toolCallId: 'call-real', parentSessionId: 'parent-session', agent: 'explore', title: 'Inspect', status: 'completed', index: 0, sessionFile: '/sessions/child.jsonl' }],
+        id: 'agent-real',
+        toolCallId: 'call-real',
+        parentSessionId: 'parent-session',
+        toolName: 'agent',
+        title: 'Inspect',
+        mode: 'single',
+        status: 'completed',
+        management: false,
+        background: false,
+        children: [
+          {
+            id: 'agent-real:0',
+            runId: 'child-control',
+            toolCallId: 'call-real',
+            parentSessionId: 'parent-session',
+            agent: 'explore',
+            title: 'Inspect',
+            status: 'completed',
+            index: 0,
+            sessionFile: '/sessions/child.jsonl',
+          },
+        ],
       },
     })
     subagentHooks.useSubagentTranscript.mockReturnValue(undefined)
     const execution: PiToolExecution = {
-      call: { type: 'toolCall', id: 'call-real', name: 'Agent', arguments: { prompt: 'Inspect', subagent_type: 'explore' } },
-      result: { role: 'toolResult', toolCallId: 'call-real', toolName: 'Agent', content: [{ type: 'text', text: 'Done' }], isError: false, timestamp: 1 },
+      call: {
+        type: 'toolCall',
+        id: 'call-real',
+        name: 'Agent',
+        arguments: { prompt: 'Inspect', subagent_type: 'explore' },
+      },
+      result: {
+        role: 'toolResult',
+        toolCallId: 'call-real',
+        toolName: 'Agent',
+        content: [{ type: 'text', text: 'Done' }],
+        isError: false,
+        timestamp: 1,
+      },
     }
     render(
       <FullscreenProvider>
-        <SessionNavigationContext.Provider value={{ navigateToSession, currentSessionId: 'parent-session', currentDirectory: '/repo', sessions: [{ id: 'catalog-child', directory: '/repo', title: 'Child', createdAt: 1, updatedAt: 1, path: '/sessions/child.jsonl' }] }}>
+        <SessionNavigationContext.Provider
+          value={{
+            navigateToSession,
+            currentSessionId: 'parent-session',
+            currentDirectory: '/repo',
+            sessions: [
+              {
+                id: 'catalog-child',
+                directory: '/repo',
+                title: 'Child',
+                createdAt: 1,
+                updatedAt: 1,
+                path: '/sessions/child.jsonl',
+              },
+            ],
+          }}
+        >
           <TaskRenderer execution={execution} partKey="agent-real" data={{}} />
         </SessionNavigationContext.Provider>
       </FullscreenProvider>,
@@ -543,8 +631,6 @@ describe('TaskRenderer nico management calls', () => {
 
     expect(screen.getByText('Reading files now')).toBeInTheDocument()
     expect(screen.getByText('Bash')).toBeInTheDocument()
-    expect(
-      screen.getByText('Async runner process 123052 exited or disappeared before finishing.'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('Async runner process 123052 exited or disappeared before finishing.')).toBeInTheDocument()
   })
 })

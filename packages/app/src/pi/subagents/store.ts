@@ -1,5 +1,6 @@
 import type { SubagentChild, SubagentNotificationDetails, SubagentRun, SubagentStatus } from './types'
 import type { SubagentTranscript } from './transcript'
+import { firstSubagentDisplayString } from './normalize'
 
 type Listener = () => void
 const DEFAULT_PANE_KEY = '__default__'
@@ -22,6 +23,12 @@ export type SubagentTranscriptSnapshot = {
   size: number
   mtimeMs: number
   transcript: SubagentTranscript
+}
+
+export function isDiscoverableSubagentChild(child: SubagentChild): boolean {
+  if (child.sessionFile?.trim() || child.transcriptPath?.trim() || child.output?.trim()) return true
+  const transcript = child.inlineTranscript
+  return Boolean(transcript && (transcript.records.length > 0 || transcript.warnings.length > 0))
 }
 
 class SubagentStore {
@@ -62,10 +69,14 @@ class SubagentStore {
 
   getVirtualChildren(parentSessionId: string, realSessionFiles: string[] = []): SubagentChild[] {
     const realPaths = new Set(realSessionFiles.map(canonicalPath).filter(Boolean))
-    return this.getChildren(parentSessionId).filter(child => {
-      const sessionPath = canonicalPath(child.sessionFile)
-      return !sessionPath || !realPaths.has(sessionPath)
-    })
+    return this.getRuns(parentSessionId)
+      .filter(run => !run.management)
+      .flatMap(run => run.children)
+      .filter(child => {
+        if (!isDiscoverableSubagentChild(child)) return false
+        const sessionPath = canonicalPath(child.sessionFile)
+        return !sessionPath || !realPaths.has(sessionPath)
+      })
   }
 
   getChild(childId: string, parentSessionId?: string): SubagentChild | undefined {
@@ -150,6 +161,21 @@ class SubagentStore {
     this.openedChildrenByPane.delete(key)
     this.selectedChildrenByPane.delete(key)
     this.emit()
+  }
+
+  closeChildrenForParent(parentSessionId: string): void {
+    let changed = false
+    for (const [key, target] of this.openedChildrenByPane) {
+      if (target.parentSessionId !== parentSessionId) continue
+      this.openedChildrenByPane.delete(key)
+      changed = true
+    }
+    for (const [key, target] of this.selectedChildrenByPane) {
+      if (target.parentSessionId !== parentSessionId) continue
+      this.selectedChildrenByPane.delete(key)
+      changed = true
+    }
+    if (changed) this.emit()
   }
 
   getSelectedChildId(parentSessionId?: string, paneId?: string): string | null {
@@ -285,7 +311,7 @@ function applyNotificationsToRun(run: SubagentRun, notifications: SubagentNotifi
     changed = true
     return {
       ...child,
-      title: notification.description || child.title,
+      title: firstSubagentDisplayString(notification.description, child.title, child.agent) ?? 'Subagent',
       status: notificationStatus(notification.status),
       transcriptPath: notification.outputFile ?? child.transcriptPath,
       output: notification.resultPreview ?? child.output,
@@ -297,7 +323,7 @@ function applyNotificationsToRun(run: SubagentRun, notifications: SubagentNotifi
   const direct = notifications.find(notification => notification.id === run.id)
   return {
     ...run,
-    title: direct?.description || run.title,
+    title: firstSubagentDisplayString(direct?.description, run.title, run.toolName) ?? 'Subagent',
     status: direct ? notificationStatus(direct.status) : statusFromChildren(children),
     children,
   }

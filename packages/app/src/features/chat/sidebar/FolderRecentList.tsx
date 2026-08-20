@@ -676,7 +676,7 @@ function PinnedFolderSection({
   const hasVirtualChildren = useCallback(
     (sessionId: string) => {
       void subagentStoreVersion
-      return subagentStore.getChildren(sessionId).length > 0
+      return subagentStore.getVirtualChildren(sessionId).length > 0
     },
     [subagentStoreVersion],
   )
@@ -867,7 +867,7 @@ function FolderRecentSection({
   const hasVirtualChildren = useCallback(
     (sessionId: string) => {
       void subagentStoreVersion
-      return subagentStore.getChildren(sessionId).length > 0
+      return subagentStore.getVirtualChildren(sessionId).length > 0
     },
     [subagentStoreVersion],
   )

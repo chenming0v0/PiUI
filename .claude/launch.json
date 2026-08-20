@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "piui-debug",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "packages/app", "run", "dev", "--", "--host", "127.0.0.1", "--port", "5187"],
+      "port": 5187
+    }
+  ]
+}

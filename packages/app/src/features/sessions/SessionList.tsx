@@ -86,7 +86,7 @@ export function SessionList({
   const hasVirtualChildren = useCallback(
     (sessionId: string) => {
       void subagentStoreVersion
-      return subagentStore.getChildren(sessionId).length > 0
+      return subagentStore.getVirtualChildren(sessionId).length > 0
     },
     [subagentStoreVersion],
   )

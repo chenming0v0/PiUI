@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SubagentChild, SubagentStatus } from '../../../pi/subagents/types'
+import { subagentChildLabel } from '../../../pi/subagents/normalize'
 
 export const SubagentChildRow = memo(function SubagentChildRow({
   child,
@@ -16,7 +17,7 @@ export const SubagentChildRow = memo(function SubagentChildRow({
   return (
     <button
       type="button"
-      aria-label={`${child.agent}: ${child.title}`}
+      aria-label={`${child.agent}: ${subagentChildLabel(child)}`}
       aria-current={selected ? 'page' : undefined}
       onClick={onSelect}
       className={`group flex h-8 w-full min-w-0 items-center gap-2 px-3 text-left transition-colors border-none ${
@@ -25,7 +26,7 @@ export const SubagentChildRow = memo(function SubagentChildRow({
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(child.status)}`} />
       <span className="shrink-0 text-[length:var(--fs-xxs)] font-medium text-text-400">{child.agent}</span>
-      <span className="min-w-0 flex-1 truncate text-[length:var(--fs-xs)]">{child.title}</span>
+      <span className="min-w-0 flex-1 truncate text-[length:var(--fs-xs)]">{subagentChildLabel(child)}</span>
       <span className="shrink-0 text-[length:var(--fs-xxs)] text-text-500">{t(`task.status.${child.status}`)}</span>
     </button>
   )

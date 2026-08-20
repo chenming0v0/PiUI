@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   isSubagentManagementExecution,
+  isSubagentRedactedText,
   isSubagentToolName,
   mergeSubagentStatus,
   normalizeSubagentExecution,
+  subagentChildLabel,
 } from './normalize'
 import {
   nicoAgentListResult,
@@ -68,6 +70,23 @@ describe('isSubagentToolName', () => {
         }),
       ],
     })
+  })
+
+  it('does not expose Nico prompt-redaction sentinels as child labels', () => {
+    expect(isSubagentRedactedText('[prompt redacted]')).toBe(true)
+    expect(isSubagentRedactedText('<task redacted>')).toBe(true)
+    expect(isSubagentRedactedText('Review the renderer')).toBe(false)
+
+    const run = normalizeSubagentExecution({
+      ...base,
+      toolName: 'subagent',
+      arguments: { agent: 'reviewer', task: '[prompt redacted]' },
+      result: { details: { task: '[prompt redacted]', agent: 'reviewer' } },
+    })
+
+    expect(run?.title).toBe('reviewer')
+    expect(run?.children[0].title).toBe('reviewer')
+    expect(subagentChildLabel({ title: '[prompt redacted]', agent: 'reviewer' })).toBe('reviewer')
   })
 
   it('projects consult task and live activity into an inline transcript', () => {
@@ -631,6 +650,23 @@ describe('nico pi-subagents protocol', () => {
     expect(isSubagentManagementExecution('bash', { command: 'ls' })).toBe(false)
   })
 
+  it('does not turn management result or progress payloads into execution children', () => {
+    const run = normalizeSubagentExecution({
+      ...base,
+      toolName: 'subagent_wait',
+      arguments: { id: 'root-run' },
+      result: {
+        details: {
+          mode: 'management',
+          results: [{ agent: 'scout', status: 'completed', output: 'Finished' }],
+          progress: [{ agent: 'scout', status: 'running' }],
+        },
+      },
+    })
+
+    expect(run).toMatchObject({ management: true })
+    expect(run?.children).toEqual([])
+  })
   it('keeps action=list a plain management result', () => {
     const run = normalizeSubagentExecution({
       ...base,

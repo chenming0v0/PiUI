@@ -1,0 +1,85 @@
+<h2>PiUI 子代理条目：点击后应该打开什么？</h2>
+<p class="subtitle">三种方案都支持父会话下的层级条目、运行状态、任务名称和完成结果。区别在于如何诚实呈现没有真实 Pi 子 session 的 detached agent。</p>
+
+<div class="cards">
+  <div class="card" data-choice="anchor" onclick="toggleSelect(this)">
+    <div class="card-image" style="padding:14px;background:#171b20;color:#d8dee7;font:12px/1.45 system-ui;min-height:265px">
+      <div style="display:grid;grid-template-columns:135px 1fr;gap:12px;height:235px">
+        <div style="border-right:1px solid #343b44;padding-right:10px">
+          <div style="font-weight:650;margin-bottom:12px">PiUI</div>
+          <div style="padding:7px;background:#2a3038;border-radius:5px">子代理测试</div>
+          <div style="padding:7px 7px 7px 18px;color:#75d7b3"><span style="display:inline-block;width:6px;height:6px;background:#51d49b;border-radius:50%;margin-right:6px"></span>project_overview</div>
+          <div style="padding-left:18px;color:#929baa">explorer · 运行中</div>
+        </div>
+        <div>
+          <div style="color:#858e99;margin:3px 0 10px">父会话消息流</div>
+          <div style="border-top:1px solid #353c45;border-bottom:1px solid #353c45;padding:10px 0">
+            <div style="display:flex;gap:7px;align-items:center"><span style="color:#5ee0b3">◌</span><b>Subagent</b><span style="color:#66d8bd">explorer</span><span style="color:#7f8995">project_overview</span></div>
+            <div style="margin:9px 0;color:#aab2bd">Survey the PiUI project...</div>
+            <div style="padding:8px;background:#20262d;border-left:2px solid #4fc7a2;color:#bec6d0">running · rpc · qwen3.8-max · 12s</div>
+          </div>
+          <div style="margin-top:9px;color:#7f8995">点击侧栏条目：滚动并展开这张任务卡</div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>A. 聚焦父会话任务卡（推荐）</h3>
+      <p>点击后回到产生该代理的工具卡，自动展开并高亮。状态不会伪装成独立聊天，和现有 PiUI 消息流最一致。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="virtual" onclick="toggleSelect(this)">
+    <div class="card-image" style="padding:14px;background:#171b20;color:#d8dee7;font:12px/1.45 system-ui;min-height:265px">
+      <div style="display:grid;grid-template-columns:135px 1fr;gap:12px;height:235px">
+        <div style="border-right:1px solid #343b44;padding-right:10px">
+          <div style="font-weight:650;margin-bottom:12px">PiUI</div>
+          <div style="padding:7px;background:#242a31;border-radius:5px">子代理测试</div>
+          <div style="padding:7px 7px 7px 18px;background:#2a3038;border-radius:5px;color:#75d7b3">project_overview</div>
+          <div style="padding-left:18px;color:#929baa">explorer · 运行中</div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;border-bottom:1px solid #343b44;padding-bottom:8px"><b>/root/project_overview</b><span style="color:#65d7b4">运行中</span></div>
+          <div style="margin-top:10px;color:#89939e">虚拟代理详情</div>
+          <div style="margin-top:8px;padding:8px;background:#20262d"><b>启动</b><br><span style="color:#929baa">explorer · medium · rpc</span></div>
+          <div style="margin-top:6px;padding:8px;background:#20262d"><b>当前任务</b><br><span style="color:#aeb6c0">Survey the PiUI project...</span></div>
+          <div style="margin-top:6px;padding:8px;background:#20262d;color:#929baa">等待 completion / follow-up / manage 事件</div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>B. 虚拟代理详情页</h3>
+      <p>像 session 一样占据主区域，聚合 spawn、send、mailbox、manage 和 completion。信息更集中，但必须明确标注“虚拟代理”，避免误以为有完整子会话。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="drawer" onclick="toggleSelect(this)">
+    <div class="card-image" style="padding:14px;background:#171b20;color:#d8dee7;font:12px/1.45 system-ui;min-height:265px">
+      <div style="display:grid;grid-template-columns:105px 1fr 125px;gap:9px;height:235px">
+        <div style="border-right:1px solid #343b44;padding-right:8px">
+          <div style="font-weight:650;margin-bottom:12px">PiUI</div>
+          <div style="padding:6px;background:#2a3038">子代理测试</div>
+          <div style="padding:6px 3px 6px 13px;color:#75d7b3">project_overview</div>
+        </div>
+        <div>
+          <div style="color:#858e99;margin-bottom:9px">父会话消息流</div>
+          <div style="border-top:1px solid #353c45;padding-top:10px"><b>Subagent Spawn</b><br><span style="color:#929baa">Survey the PiUI project...</span></div>
+        </div>
+        <div style="border-left:1px solid #343b44;padding-left:9px;background:#1d2228">
+          <div style="font-weight:650;margin-bottom:8px">project_overview</div>
+          <div style="color:#65d7b4">● running</div>
+          <div style="margin-top:9px;color:#929baa">explorer<br>rpc<br>12s</div>
+          <div style="margin-top:11px;color:#aeb6c0">任务与最近事件</div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>C. 右侧代理抽屉</h3>
+      <p>保留父会话上下文，同时展示代理详情。适合并行观察，但会占用现有右侧预览/工具面板空间，移动端也更复杂。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <div class="label">可靠数据边界</div>
+  <p>运行中可显示：工具参数、agentId、taskPath、初始 state，以及阻塞式调用的实时更新。完成后可显示：结构化 completion、输出、错误、transport 和 outcome。异步执行中间阶段不会伪造完整消息记录。</p>
+</div>
