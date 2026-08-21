@@ -112,3 +112,10 @@
 7. 至少有一条真实 Pi SDK + faux provider 的无网络测试
 8. Pi 升级时重新运行 API diff、fixture replay 和本矩阵 —— 由 `npm run conformance:sdk`（scripts/sdk-conformance.mjs）自动校验协议/依赖/安装三处版本一致并重跑协议与 worker 测试
 9. worker 心跳看门狗、崩溃与协议不匹配路径由 worker-client 故障注入矩阵覆盖（packages/server/src/pi/worker-client.test.ts）
+
+
+## Native child session integration status
+
+PiUI native child sessions are ordinary Pi sessions. The server owns child creation, relation persistence, runtime leases, root/workspace validation, targeted abort, close, and restart rebind. The app consumes relation metadata only; child history, prompts, tools, permissions, questions, and streaming continue through normal session ID APIs and `PiChatPane`.
+
+Automated evidence covers parallel child isolation, exact Task `metadata.sessionId`, real `pi-subagents` extension loading, root shutdown, close races, relation recovery, build/typecheck, and SDK conformance. The focused pi-subagents lifecycle suite passes 24 tests with 2 platform skips. Real-credential provider acceptance remains manual.

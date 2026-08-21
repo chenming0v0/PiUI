@@ -18,6 +18,8 @@ export interface RuntimeSupervisorOptions {
   leases?: RuntimeLeaseManager
 }
 
+export type SubagentHostCall = Extract<WorkerHostCall, { type: "subagent.ensure" | "subagent.runTurn" | "subagent.deliverMessage" | "subagent.abort" | "subagent.release" }>
+
 export interface RuntimeLeaseManager {
   acquire(sessionFile: string, sessionId?: string): Promise<SessionLease>
   dispose(): void
@@ -41,6 +43,7 @@ export class RuntimeSupervisor {
   private readonly pendingOpens = new Set<Promise<WorkerSession>>()
   private readonly runtimeLeases = new Map<WorkerSession, SessionLease>()
   private disposed = false
+  private subagentHostHandler?: (call: SubagentHostCall) => Promise<JsonValue>
 
   constructor(options: RuntimeSupervisorOptions = {}) {
     this.workerEntry = options.workerEntry ?? getPiWorkerEntryUrl()
@@ -77,6 +80,10 @@ export class RuntimeSupervisor {
       // 重试会自动孵化新进程；进程还活着时（纯超时）重试同一进程。
       return this.ensureRuntimeHost().command(type, params, options.signal)
     }
+  }
+
+  setSubagentHostHandler(handler: (call: SubagentHostCall) => Promise<JsonValue>): void {
+    this.subagentHostHandler = handler
   }
 
   onEvent(listener: (event: WorkerEvent) => void): () => void {
@@ -147,6 +154,19 @@ export class RuntimeSupervisor {
       if (lease) this.runtimeLeases.set(runtime, lease)
       const reservations = new Map<string, SessionReplacementReservation>()
       runtime.setHostCallHandler(async (call: WorkerHostCall) => {
+        if (call.type.startsWith("subagent.")) {
+          if (!("sourceSessionId" in call) || call.sourceSessionId !== runtime.getSessionId()) {
+            throw Object.assign(new Error("Subagent host call source no longer owns the runtime"), {
+              code: "RUNTIME_REPLACED",
+            })
+          }
+          if (!this.subagentHostHandler) {
+            throw Object.assign(new Error("Native child session bridge is unavailable"), {
+              code: "CAPABILITY_DISABLED",
+            })
+          }
+          return this.subagentHostHandler(call as SubagentHostCall)
+        }
         if (call.type === "extensionReplacement.reserve") {
           if (call.sourceSessionId !== runtime.getSessionId()) {
             throw Object.assign(new Error("Extension replacement source no longer owns the runtime"), {

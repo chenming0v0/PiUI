@@ -80,6 +80,18 @@ export type PiSessionPreviewResult = {
 // Command result types
 export type PiSessionListResult = SessionInfo[]
 
+export type PiChildSessionRecord = {
+  version: 1
+  agentId: string
+  sessionId: string
+  sessionFile: string
+  parentSessionId: string
+  rootSessionId: string
+  cwd: string
+  title?: string
+  createdAt: string
+  closedAt?: string
+}
 export type PiSessionCreateResult = {
   sessionId: string
   sessionFile?: string | null
@@ -378,6 +390,28 @@ export function previewPiSession(sessionId: string, params: PiBranchGetParams = 
   return postPiGlobalCommand<PiSessionPreviewResult>('session.preview', { sessionId, ...params }, signal)
 }
 
+export function createPiChildSession(
+  params: { parentSessionId: string; agentId: string; cwd: string; title?: string },
+  signal?: AbortSignal,
+): Promise<PiChildSessionRecord> {
+  return postPiGlobalCommand<PiChildSessionRecord>("session.child.create", params, signal)
+}
+
+export function listPiChildSessions(parentSessionId: string, signal?: AbortSignal): Promise<PiChildSessionRecord[]> {
+  return postPiGlobalCommand<PiChildSessionRecord[]>("session.children", { parentSessionId }, signal)
+}
+
+export function listAllPiChildSessions(signal?: AbortSignal): Promise<PiChildSessionRecord[]> {
+  return postPiGlobalCommand<PiChildSessionRecord[]>("session.child.relations", {}, signal)
+}
+
+export function getPiChildSession(childSessionId: string, signal?: AbortSignal): Promise<PiChildSessionRecord | null> {
+  return postPiGlobalCommand<PiChildSessionRecord | null>("session.child.get", { childSessionId }, signal)
+}
+
+export function closePiChildSession(childSessionId: string, signal?: AbortSignal): Promise<PiChildSessionRecord> {
+  return postPiGlobalCommand<PiChildSessionRecord>("session.child.close", { childSessionId }, signal)
+}
 export function openPiSession(params: PiSessionOpenParams, signal?: AbortSignal): Promise<PiSessionOpenResult> {
   return postPiGlobalCommand<PiSessionOpenResult>('session.open', params, signal)
 }

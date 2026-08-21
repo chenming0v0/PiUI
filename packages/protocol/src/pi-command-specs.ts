@@ -267,7 +267,7 @@ export type PiCommandParams = CoreCommandParams & {
 }
 
 /** server 适配层额外暴露的全局命令（不经 worker 命令表） */
-export type PiServerGlobalCommandName = "session.open" | "session.attached" | "registry.describe"
+export type PiServerGlobalCommandName = "session.open" | "session.attached" | "registry.describe" | "session.child.create" | "session.children" | "session.child.relations" | "session.child.get" | "session.child.close"
 export type PiGlobalCommandName = PiCommandName | PiServerGlobalCommandName
 
 /** 命令名对应的入参类型；不在表里的 server 命令回退到通用 JsonObject */

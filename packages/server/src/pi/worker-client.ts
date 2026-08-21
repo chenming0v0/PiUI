@@ -72,7 +72,7 @@ class WorkerHostCore {
   private readonly crashListeners = new Set<(error: Error) => void>()
   /** sessionId → 句柄（runtime 替换后 key 随 updateSessionIdentity 迁移） */
   private readonly handles = new Map<string, WorkerSession>()
-  private readonly hostCallHandlers = new Map<string, (call: WorkerHostCall) => void | Promise<void>>()
+  private readonly hostCallHandlers = new Map<string, (call: WorkerHostCall) => JsonValue | void | Promise<JsonValue | void>>()
   /** reservationId → sessionId：commit/abort 没有会话字段，靠 reserve 时的归属路由 */
   private readonly reservationOwners = new Map<string, string>()
   private child: ChildProcess
@@ -199,7 +199,7 @@ class WorkerHostCore {
       return
     }
     try {
-      await handler(call)
+      const data = await handler(call)
       if (call.type === "extensionReplacement.reserve") {
         this.reservationOwners.set(call.reservationId, call.sourceSessionId)
       }
@@ -211,7 +211,7 @@ class WorkerHostCore {
       if (call.type === "extensionReplacement.abort") {
         this.reservationOwners.delete(call.reservationId)
       }
-      this.child.send({ kind: "hostReply", id, generation, ok: true })
+      this.child.send({ kind: "hostReply", id, generation, ok: true, data })
     } catch (error) {
       this.child.send({
         kind: "hostReply",
@@ -318,7 +318,7 @@ class WorkerHostCore {
     }
   }
 
-  setHostCallHandler(sessionId: string, handler: (call: WorkerHostCall) => void | Promise<void>): void {
+  setHostCallHandler(sessionId: string, handler: (call: WorkerHostCall) => JsonValue | void | Promise<JsonValue | void>): void {
     this.hostCallHandlers.set(sessionId, handler)
   }
 
@@ -459,7 +459,7 @@ export class WorkerSession {
   private disposed = false
   private closeNotified = false
   /** 句柄自己的 hostCall handler（注册到 core 路由表，key = 当前 sessionId） */
-  private readonly hostCallHandler: (call: WorkerHostCall) => void | Promise<void>
+  private readonly hostCallHandler: (call: WorkerHostCall) => JsonValue | void | Promise<JsonValue | void>
 
   /** @internal 由 WorkerHostCore.open 创建 */
   constructor(
@@ -476,7 +476,7 @@ export class WorkerSession {
     }
   }
 
-  private hostCallHandlerImpl?: (call: WorkerHostCall) => void | Promise<void>
+  private hostCallHandlerImpl?: (call: WorkerHostCall) => JsonValue | void | Promise<JsonValue | void>
 
   static createHost(workerEntry: URL, options?: WorkerClientOptions): WorkerHost {
     const core = new WorkerHostCore(workerEntry, options)
@@ -572,7 +572,7 @@ export class WorkerSession {
     return () => this.closeListeners.delete(listener)
   }
 
-  setHostCallHandler(handler: (call: WorkerHostCall) => void | Promise<void>): void {
+  setHostCallHandler(handler: (call: WorkerHostCall) => JsonValue | void | Promise<JsonValue | void>): void {
     this.hostCallHandlerImpl = handler
     this.core.setHostCallHandler(this.sessionId, this.hostCallHandler)
   }

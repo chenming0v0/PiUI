@@ -1,0 +1,12 @@
+diff --git a/node_modules/@narumitw/pi-subagents/package.json b/node_modules/@narumitw/pi-subagents/package.json
+index 23cf000..6824d88 100644
+--- a/node_modules/@narumitw/pi-subagents/package.json
++++ b/node_modules/@narumitw/pi-subagents/package.json
+@@ -3,6 +3,7 @@
+ 	"version": "2.0.2",
+ 	"description": "Pi extension for delegating work to specialized isolated subagents.",
+ 	"type": "module",
++	"main": "./dist/index.ts",
+ 	"license": "MIT",
+ 	"private": false,
+ 	"keywords": [

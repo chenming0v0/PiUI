@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import i18n from '../i18n'
 import type { UiSession } from '../types/session'
 import { createPiSession, loadPiSessions, deletePiSession } from '../pi/controllers/index.js'
+import { listAllPiChildSessions } from '../pi/transport/index.js'
+import { childSessionStore, useChildSessionRecords } from '../pi/childSessionStore.js'
 import { filterPiSessionList, linkPiSessionForks, piSessionInfoToUiSession } from '../pi/nativeSessionListModel'
 import { trackPiSession } from '../pi/piSessionIndex'
 import { pinnedSessionsStore } from '../store/pinnedSessionsStore'
@@ -17,6 +19,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const { currentDirectory } = useDirectory()
   const [sessions, setSessions] = useState<UiSession[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const childRecords = useChildSessionRecords()
   const [search, setSearch] = useState('')
   const requestIdRef = useRef(0)
   const allSessionsRef = useRef<UiSession[]>([])
@@ -49,7 +52,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setIsLoading(true)
     try {
       const nativeSessions = await loadPiSessions()
+      const childRecords = childSessionStore.getSnapshot()
       const mapped = nativeSessions.map(piSessionInfoToUiSession).filter((session): session is UiSession => session !== null)
+      const childById = new Map(childRecords.map(record => [record.sessionId, record]))
+      for (const session of mapped) {
+        const relation = childById.get(session.id)
+        if (relation) { session.parentSessionId = relation.parentSessionId; session.childAgentId = relation.agentId }
+      }
       const onDisk = new Set(mapped.map(session => session.id))
       const now = Date.now()
       for (const [id, since] of pendingRef.current) {
@@ -65,6 +74,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         directory: session.directory,
       })))
       setSessions(filterPiSessionList(next, searchRef.current))
+      void listAllPiChildSessions().then(records => childSessionStore.replace(records)).catch(() => undefined)
     } catch (error) {
       if (requestId !== requestIdRef.current) return
       if (retryAttempt < 3) {
@@ -114,6 +124,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     searchRef.current = search
     setSessions(filterPiSessionList(allSessionsRef.current, search))
   }, [search])
+  useEffect(() => {
+    if (childRecords.length === 0) return
+    const byId = new Map(childRecords.map(record => [record.sessionId, record]))
+    const next = allSessionsRef.current.map(session => {
+      const relation = byId.get(session.id)
+      return relation ? { ...session, parentSessionId: relation.parentSessionId, childAgentId: relation.agentId } : session
+    })
+    allSessionsRef.current = next
+    setSessions(filterPiSessionList(next, searchRef.current))
+  }, [childRecords])
 
   useEffect(() => {
     window.addEventListener('piui:sessions-changed', scheduleFetch)
@@ -173,6 +193,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     window.dispatchEvent(new CustomEvent('piui:sessions-changed'))
   }, [search])
 
+  const childrenByParent = useMemo(() => {
+    const result = new Map<string, UiSession[]>()
+    for (const session of sessions) if (session.parentSessionId) {
+      const list = result.get(session.parentSessionId) ?? []
+      list.push(session); result.set(session.parentSessionId, list)
+    }
+    return result
+  }, [sessions])
+
   const value = useMemo<SessionContextValue>(() => ({
     sessions,
     isLoading,
@@ -185,7 +214,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     createSession,
     registerSession,
     deleteSession,
-  }), [sessions, isLoading, search, refresh, loadMore, createSession, registerSession, deleteSession])
+    childrenByParent,
+  }), [sessions, isLoading, search, refresh, loadMore, createSession, registerSession, deleteSession, childrenByParent])
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
 }

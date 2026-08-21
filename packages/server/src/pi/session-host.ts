@@ -8,9 +8,10 @@ import type { CommandEnvelope, CommandRecord, JsonObject, JsonValue, PiCapabilit
 import { isJsonObject, validateParams } from "@piui/protocol"
 import { getCommandCapability, type WorkerEvent } from "@piui/pi-worker"
 import type { EventHub } from "../event-hub.ts"
-import type { RuntimeSupervisor } from "./supervisor.ts"
+import type { RuntimeSupervisor, SubagentHostCall } from "./supervisor.ts"
 import { SessionExecutor, type SubmittedCommand } from "./session-executor.ts"
 import { SessionRuntimeRegistry, type AttachedSession } from "./session-registry.ts"
+import { ChildSessionStore, type ChildSessionRecord } from "./child-session-store.ts"
 
 const SERVER_GLOBAL_CAPABILITIES: PiCapability[] = [
   {
@@ -27,6 +28,48 @@ const SERVER_GLOBAL_CAPABILITIES: PiCapability[] = [
     queue: "immediate",
   },
   {
+    name: "session.child.create",
+    scope: "global",
+    source: "piui-adapter",
+    description: "Create an independent native Pi session with durable parent metadata",
+    paramsSchema: { type: "object", additionalProperties: false, required: ["parentSessionId", "agentId", "cwd"], properties: { parentSessionId: { type: "string" }, agentId: { type: "string" }, cwd: { type: "string" }, title: { type: "string" } } },
+    queue: "immediate",
+  },
+  {
+    name: "session.children",
+    scope: "global",
+    source: "piui-adapter",
+    description: "List durable native child session relations",
+    paramsSchema: { type: "object", additionalProperties: false, required: ["parentSessionId"], properties: { parentSessionId: { type: "string" } } },
+    queue: "immediate",
+    idempotent: true,
+  },
+  {
+    name: "session.child.relations",
+    scope: "global",
+    source: "piui-adapter",
+    description: "List all durable native child session relations",
+    paramsSchema: { type: "object", additionalProperties: false, properties: {} },
+    queue: "immediate",
+    idempotent: true,
+  },
+  {
+    name: "session.child.get",
+    scope: "global",
+    source: "piui-adapter",
+    description: "Get a durable native child session relation",
+    paramsSchema: { type: "object", additionalProperties: false, required: ["childSessionId"], properties: { childSessionId: { type: "string" } } },
+    queue: "immediate",
+    idempotent: true,
+  },
+  {
+    name: "session.child.close",
+    scope: "global",
+    source: "piui-adapter",
+    description: "Abort and detach one native child session",
+    paramsSchema: { type: "object", additionalProperties: false, required: ["childSessionId"], properties: { childSessionId: { type: "string" } } },
+    queue: "immediate",
+  },  {
     name: "session.attached",
     scope: "global",
     source: "piui-adapter",
@@ -62,6 +105,10 @@ export class SessionHost {
   private readonly activity = new Map<string, SessionActivityStatus>()
   private readonly lastAccess = new Map<string, number>()
   private readonly materialized = new Set<string>()
+  private readonly childSessions = new ChildSessionStore()
+  private readonly childRelationBySession = new Map<string, ChildSessionRecord>()
+  private readonly childCreateFlights = new Map<string, Promise<ChildSessionRecord>>()
+  private readonly closingSessions = new Set<string>()
   private readonly runtimeReaper: NodeJS.Timeout
   readonly executor: SessionExecutor
 
@@ -70,6 +117,7 @@ export class SessionHost {
     private readonly hub: EventHub,
   ) {
     this.executor = new SessionExecutor(record => this.emitCommandUpdate(record))
+    this.supervisor.setSubagentHostHandler?.(call => this.handleSubagentHostCall(call))
     this.supervisor.onEvent(event => this.routeCatalogEvent(event))
     this.runtimeReaper = setInterval(() => {
       void this.reapIdleRuntimes()
@@ -121,6 +169,8 @@ export class SessionHost {
     // its runtime instead of spawning a second worker that would lose the
     // session lease (SESSION_BUSY 409).
     if (sessionFile) {
+      const closingId = this.runtimes.findBySessionFile(sessionFile)?.sessionId
+      if (closingId && this.closingSessions.has(closingId)) throw Object.assign(new Error("session runtime is closing"), { code: "RUNTIME_CLOSING" })
       const existing = this.runtimes.findBySessionFile(sessionFile)
       if (existing) {
         if (this.executor.isClosing(existing.sessionId)) {
@@ -148,6 +198,10 @@ export class SessionHost {
         worker,
       }
       this.attach(session)
+      if (session.sessionFile) {
+        const relation = (await this.childSessions.list(session.sessionFile)).find(item => item.sessionId === session.sessionId && !item.closedAt)
+        if (relation) this.childRelationBySession.set(session.sessionId, relation)
+      }
       return {
         sessionId: session.sessionId,
         sessionFile: session.sessionFile ?? null,
@@ -205,13 +259,176 @@ export class SessionHost {
     })
   }
 
+  createChildSession(input: {
+    parentSessionId: string
+    agentId: string
+    cwd: string
+    title?: string
+  }, signal?: AbortSignal): Promise<ChildSessionRecord> {
+    const key = `${input.parentSessionId}:${input.agentId}`
+    const existing = this.childCreateFlights.get(key)
+    if (existing) return existing
+    const flight = this.createChildSessionOnce(input, signal)
+    this.childCreateFlights.set(key, flight)
+    void flight.finally(() => {
+      if (this.childCreateFlights.get(key) === flight) this.childCreateFlights.delete(key)
+    }).catch(() => undefined)
+    return flight
+  }
+
+  private async createChildSessionOnce(input: {
+    parentSessionId: string
+    agentId: string
+    cwd: string
+    title?: string
+  }, signal?: AbortSignal): Promise<ChildSessionRecord> {
+    const parent = await this.ensureAttached(input.parentSessionId, signal)
+    if (!parent.sessionFile) throw Object.assign(new Error("parent session has no durable session file"), { code: "SESSION_CONFLICT" })
+    if (pathKey(parent.cwd) !== pathKey(input.cwd)) {
+      throw Object.assign(new Error("child cwd must match its parent session cwd"), { code: "FORBIDDEN" })
+    }
+    const existing = (await this.childSessions.list(parent.sessionFile)).find(item =>
+      item.agentId === input.agentId && !item.closedAt)
+    if (existing) {
+      await this.openSession(parent.cwd, existing.sessionFile, signal)
+      this.childRelationBySession.set(existing.sessionId, existing)
+      return existing
+    }
+    const parentRelation = (await this.childSessions.list(parent.sessionFile)).find(item =>
+      item.sessionId === input.parentSessionId && !item.closedAt)
+    const opened = await this.openSession(parent.cwd, undefined, signal)
+    const childSessionId = String(opened.sessionId)
+    const child = this.requireAttached(childSessionId)
+    if (!child.sessionFile) {
+      await this.closeSession(childSessionId).catch(() => undefined)
+      throw Object.assign(new Error("child session has no durable session file"), { code: "SESSION_CONFLICT" })
+    }
+    if (input.title) await child.worker.command("setSessionName", { name: input.title }, signal)
+    const record = await this.childSessions.add(parent.sessionFile, {
+      agentId: input.agentId,
+      sessionId: childSessionId,
+      sessionFile: child.sessionFile,
+      parentSessionId: input.parentSessionId,
+      rootSessionId: parentRelation?.rootSessionId ?? input.parentSessionId,
+      cwd: child.cwd,
+      title: input.title,
+    })
+    this.childRelationBySession.set(record.sessionId, record)
+    this.hub.publish({ kind: "server", id: "server" }, "sessions.updated", { child: record })
+    return record
+  }
+
+  async listChildSessions(parentSessionId: string, signal?: AbortSignal): Promise<ChildSessionRecord[]> {
+    const parent = await this.ensureAttached(parentSessionId, signal)
+    if (!parent.sessionFile) return []
+    const records = (await this.childSessions.list(parent.sessionFile)).filter(item =>
+      item.parentSessionId === parentSessionId && !item.closedAt)
+    for (const record of records) this.childRelationBySession.set(record.sessionId, record)
+    return records
+  }
+
+  async closeChildSession(childSessionId: string): Promise<ChildSessionRecord> {
+    const relation = await this.findChildRelation(childSessionId)
+    if (!relation) throw Object.assign(new Error("child session relation not found"), { code: "SESSION_NOT_FOUND" })
+    const parent = await this.ensureAttached(relation.parentSessionId)
+    if (!parent.sessionFile) throw Object.assign(new Error("parent session has no durable session file"), { code: "SESSION_CONFLICT" })
+    const child = this.runtimes.get(childSessionId)
+    if (child) await this.closeSession(childSessionId)
+    await this.childSessions.close(parent.sessionFile, childSessionId)
+    const closed = { ...relation, closedAt: new Date().toISOString() }
+    this.childRelationBySession.delete(childSessionId)
+    this.hub.publish({ kind: "server", id: "server" }, "sessions.updated", { child: closed })
+    return closed
+  }
+
+  private async findChildRelation(childSessionId: string): Promise<ChildSessionRecord | undefined> {
+    const cached = this.childRelationBySession.get(childSessionId)
+    if (cached) return cached
+    const childLocation = await this.findSessionOnDisk(childSessionId)
+    if (!childLocation) return undefined
+    const relation = (await this.childSessions.list(childLocation.sessionFile)).find(item => item.sessionId === childSessionId)
+    if (relation) this.childRelationBySession.set(childSessionId, relation)
+    return relation
+  }
+  private ensureSubagentChild(sourceSessionId: string, agent: JsonObject): Promise<ChildSessionRecord> {
+    const agentId = typeof agent.id === "string" ? agent.id : undefined
+    const cwd = typeof agent.cwd === "string" ? agent.cwd : undefined
+    const agentName = typeof agent.agent === "string" ? agent.agent : "subagent"
+    const taskName = typeof agent.taskName === "string" ? agent.taskName : undefined
+    if (!agentId || !cwd) {
+      throw Object.assign(new Error("Subagent identity is incomplete"), { code: "INVALID_REQUEST" })
+    }
+    return this.createChildSession({
+      parentSessionId: sourceSessionId,
+      agentId,
+      cwd,
+      title: taskName ?? agentName,
+    })
+  }
+
+  private async handleSubagentHostCall(call: SubagentHostCall): Promise<JsonValue> {
+    if (call.type === "subagent.ensure") {
+      return this.ensureSubagentChild(call.sourceSessionId, call.agent) as unknown as JsonObject
+    }
+    if (call.type === "subagent.runTurn") {
+      const child = await this.ensureSubagentChild(call.sourceSessionId, call.agent)
+      try {
+        const submitted = await this.submitSessionCommand(child.sessionId, {
+          id: randomUUID(),
+          type: "prompt",
+          params: { text: call.task },
+        })
+        await submitted.promise
+        const command = this.executor.get(submitted.record.id)
+        const branch = await this.sessionQuery(child.sessionId, "branch.get", { limit: 1_000 })
+        return {
+          sessionId: child.sessionId,
+          output: extractLatestAssistantText(branch),
+          exitCode: command?.status === "completed" ? 0 : 1,
+          error: command?.status === "failed" ? command.error?.message ?? "Child session failed" : null,
+        }
+      } catch (error) {
+        if (!this.runtimes.get(child.sessionId)) {
+          return { sessionId: child.sessionId, output: "", exitCode: 130, aborted: true }
+        }
+        throw error
+      }
+    }
+    if (call.type === "subagent.deliverMessage") {
+      const child = (await this.listChildSessions(call.sourceSessionId)).find(item => item.agentId === call.agentId)
+      if (!child || typeof call.message.content !== "string") return false
+      const state = await this.sessionQuery(child.sessionId, "state.get")
+      if (!isJsonObject(state) || state.isStreaming !== true) return false
+      await this.sessionQuery(child.sessionId, "steer", { text: call.message.content })
+      return true
+    }
+    if (call.type === "subagent.abort") {
+      const child = (await this.listChildSessions(call.sourceSessionId)).find(item => item.agentId === call.agentId)
+      if (child) await this.sessionQuery(child.sessionId, "abort")
+      return { aborted: Boolean(child) }
+    }
+    if (call.type === "subagent.release") {
+      const children = await this.listChildSessions(call.sourceSessionId)
+      const child = children.find(item => item.agentId === call.agentId)
+      if (child) await this.closeChildSession(child.sessionId)
+      return { released: Boolean(child) }
+    }
+    return false
+  }
+
   async closeSession(sessionId: string): Promise<void> {
     const session = this.runtimes.get(sessionId)
     if (!session) throw Object.assign(new Error("session is not attached"), { code: "SESSION_NOT_FOUND" })
     this.lastAccess.delete(sessionId)
+    this.closingSessions.add(sessionId)
     await this.executor.close(sessionId, {
       interrupt: async () => {
-        await session.worker.command("abort").catch(() => undefined)
+        const abortPromise = session.worker.command("abort").catch(() => undefined)
+        if (session.sessionFile) {
+          const descendants = (await this.childSessions.list(session.sessionFile)).filter(item => !item.closedAt && item.parentSessionId === sessionId)
+          for (const child of descendants) await this.closeChildSession(child.sessionId).catch(() => undefined)
+        }
+        await abortPromise
       },
       dispose: async () => {
         this.runtimes.delete(sessionId)
@@ -222,7 +439,7 @@ export class SessionHost {
           detached: true,
         })
       },
-    })
+    }).finally(() => this.closingSessions.delete(sessionId))
   }
 
   getAttached(sessionId: string): AttachedSession | undefined {
@@ -364,6 +581,34 @@ export class SessionHost {
   }
 
   async executeGlobalCommand(type: string, params?: JsonObject, options: { signal?: AbortSignal } = {}): Promise<JsonValue | undefined> {
+    const serverCapability = SERVER_GLOBAL_CAPABILITIES.find(item => item.name === type)
+    if (serverCapability) validateParams(serverCapability.paramsSchema, params ?? {})
+    if (type === "session.child.create") {
+      return this.createChildSession({
+        parentSessionId: String(params!.parentSessionId),
+        agentId: String(params!.agentId),
+        cwd: String(params!.cwd),
+        title: typeof params!.title === "string" ? params!.title : undefined,
+      }, options.signal) as unknown as JsonObject
+    }
+    if (type === "session.children") {
+      return this.listChildSessions(String(params!.parentSessionId), options.signal) as unknown as JsonValue
+    }
+    if (type === "session.child.relations") {
+      const listed = await this.catalogCommand("session.listAll", undefined, { retry: true, idempotent: true, signal: options.signal })
+      const sessionFiles = Array.isArray(listed)
+        ? listed.flatMap(item => isJsonObject(item) && typeof item.path === "string" ? [item.path] : [])
+        : []
+      const records = (await this.childSessions.listAll(sessionFiles)).filter(item => !item.closedAt)
+      for (const record of records) this.childRelationBySession.set(record.sessionId, record)
+      return records as unknown as JsonValue
+    }
+    if (type === "session.child.get") {
+      return (await this.findChildRelation(String(params!.childSessionId)) ?? null) as JsonValue
+    }
+    if (type === "session.child.close") {
+      return this.closeChildSession(String(params!.childSessionId)) as unknown as JsonObject
+    }
     if (type === "session.open") {
       const cwd = typeof params?.cwd === "string" ? params.cwd : undefined
       if (!cwd) throw Object.assign(new Error("params.cwd must be a non-empty string"), { code: "INVALID_REQUEST" })
@@ -519,7 +764,14 @@ export class SessionHost {
     if (event.channel === "pi.event") {
       this.hub.publish({ kind: "session", id: session.sessionId }, "pi.event", {
         event: event.event,
-        meta: event.meta,
+        meta: this.childRelationBySession.has(session.sessionId) ? {
+          ...event.meta,
+          child: {
+            agentId: this.childRelationBySession.get(session.sessionId)!.agentId,
+            parentSessionId: this.childRelationBySession.get(session.sessionId)!.parentSessionId,
+            rootSessionId: this.childRelationBySession.get(session.sessionId)!.rootSessionId,
+          },
+        } : event.meta,
       })
       return
     }
@@ -652,6 +904,26 @@ export class SessionHost {
       : { kind: "server" as const, id: "server" }
     this.hub.publish(stream, "command.updated", record as unknown as JsonValue)
   }
+}
+
+function extractLatestAssistantText(value: JsonValue | undefined): string {
+  if (!value || typeof value !== "object") return ""
+  const entries = Array.isArray(value)
+    ? value
+    : Array.isArray(value.items) ? value.items : Array.isArray(value.entries) ? value.entries : []
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+    const message = entry.message
+    if (!message || typeof message !== "object" || Array.isArray(message) || message.role !== "assistant") continue
+    if (!Array.isArray(message.content)) continue
+    return message.content.flatMap(block =>
+      block && typeof block === "object" && !Array.isArray(block) && block.type === "text" && typeof block.text === "string"
+        ? [block.text]
+        : [],
+    ).join("\n")
+  }
+  return ""
 }
 
 function mergeCapabilities(local: PiCapability[], remote: PiCapability[]): PiCapability[] {

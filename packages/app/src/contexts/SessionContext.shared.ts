@@ -14,6 +14,7 @@ export interface SessionContextValue {
   /** 本地已创建的会话直接插入列表，不等磁盘扫描和事件流 */
   registerSession: (session: UiSession) => void
   deleteSession: (id: string) => Promise<void>
+  childrenByParent: Map<string, UiSession[]>
 }
 
 export const SessionContext = createContext<SessionContextValue | null>(null)

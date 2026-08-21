@@ -25,6 +25,7 @@ import {
   type SessionHead,
 } from "./pagination.js"
 import type { PiEventMeta, SessionRuntime, Unsubscribe } from "../runtime.js"
+import { createPiSubagentsAdapter } from "../extensions/pi-subagents-adapter.js"
 
 export interface ExtensionHostActions {
   reserveReplacement(request: {
@@ -36,6 +37,11 @@ export interface ExtensionHostActions {
   commitReplacement(reservationId: string, replacement: JsonObject): Promise<void>
   abortReplacement(reservationId: string): Promise<void>
   requestShutdown(sessionId: string): void
+  ensureSubagentSession(sourceSessionId: string, agent: JsonObject): Promise<JsonObject>
+  runSubagentTurn(sourceSessionId: string, agent: JsonObject, task: string): Promise<JsonObject>
+  deliverSubagentMessage(sourceSessionId: string, agentId: string, message: JsonObject): Promise<boolean>
+  abortSubagent(sourceSessionId: string, agentId: string): Promise<void>
+  releaseSubagent(sourceSessionId: string, agentId: string): Promise<void>
 }
 
 export interface RealPiSessionOpenOptions {
@@ -187,7 +193,7 @@ export function verifySdkSessionContract(runtime: AgentSessionRuntime, version =
   verifiedSessionContractSdkVersion = version
 }
 
-const createDefaultRuntime = (modelRuntime?: ModelRuntime): CreateAgentSessionRuntimeFactory =>
+const createDefaultRuntime = (modelRuntime?: ModelRuntime, hostActions?: ExtensionHostActions): CreateAgentSessionRuntimeFactory =>
   async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     const {
       SettingsManager,
@@ -203,6 +209,12 @@ const createDefaultRuntime = (modelRuntime?: ModelRuntime): CreateAgentSessionRu
       // 共享 ModelRuntime：同一进程内所有会话复用同一个模型/认证实例
       // （SDK 原生支持，见 createAgentSessionServices 的 modelRuntime 参数）。
       modelRuntime,
+      resourceLoaderOptions: hostActions ? {
+        extensionFactories: [createPiSubagentsAdapter(
+          () => sessionManager.getSessionId(),
+          hostActions,
+        )],
+      } : undefined,
       resourceLoaderReloadOptions: {
         resolveProjectTrust: async ({ extensionsResult }) => resolveProjectTrustFromExtensions(
           cwd,
@@ -289,7 +301,7 @@ export class RealPiSession implements SessionRuntime {
         code: "SESSION_IDENTITY_MISMATCH",
       })
     }
-    const runtime = await createAgentSessionRuntime(options.createRuntime ?? createDefaultRuntime(options.modelRuntime), {
+    const runtime = await createAgentSessionRuntime(options.createRuntime ?? createDefaultRuntime(options.modelRuntime, options.hostActions), {
       cwd: sessionManager.getCwd(),
       agentDir,
       sessionManager,

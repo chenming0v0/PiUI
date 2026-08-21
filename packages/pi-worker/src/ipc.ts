@@ -66,6 +66,25 @@ export type WorkerHostCall =
     }
   | { type: "extensionReplacement.abort"; reservationId: string }
   | { type: "extensionShutdown"; sessionId: string }
+  | {
+      type: "subagent.ensure"
+      sourceSessionId: string
+      agent: JsonObject
+    }
+  | {
+      type: "subagent.runTurn"
+      sourceSessionId: string
+      agent: JsonObject
+      task: string
+    }
+  | {
+      type: "subagent.deliverMessage"
+      sourceSessionId: string
+      agentId: string
+      message: JsonObject
+    }
+  | { type: "subagent.abort"; sourceSessionId: string; agentId: string }
+  | { type: "subagent.release"; sourceSessionId: string; agentId: string }
 
 export interface WorkerHostCallMessage {
   kind: "hostCall"
@@ -75,7 +94,7 @@ export interface WorkerHostCallMessage {
 }
 
 export type WorkerHostReply =
-  | { kind: "hostReply"; id: string; generation: string; ok: true }
+  | { kind: "hostReply"; id: string; generation: string; ok: true; data?: JsonValue }
   | { kind: "hostReply"; id: string; generation: string; ok: false; error: { code: string; message: string } }
 
 export interface WorkerHeartbeat {

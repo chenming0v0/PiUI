@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { randomUUID } from "node:crypto"
-import { rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EventHub } from "../event-hub.ts"
@@ -341,4 +341,114 @@ test("SessionHost reaps an idle runtime without prewarming", async () => {
   // 单共享进程架构：回收后不再补预热（worker 常驻，无需预热进程）
   assert.equal(prewarmed, 0)
   host.dispose()
+})
+
+ test("SessionHost creates independent child runtimes and aborts only the selected child", async () => {
+  const root = join(tmpdir(), `piui-child-host-${randomUUID()}`)
+  const parentFile = join(root, "parent.jsonl")
+  const childFiles = [join(root, "child-a.jsonl"), join(root, "child-b.jsonl")]
+  mkdirSync(root, { recursive: true })
+  writeFileSync(parentFile, '{"type":"session","version":1,"id":"root","cwd":"' + root.replaceAll("\\", "\\\\") + '"}\n')
+  let childIndex = 0
+  const aborted: string[] = []
+  const disposed: string[] = []
+  const makeWorker = (sessionId: string, sessionFile: string) => ({
+    command: async (type: string) => {
+      if (type === "abort") aborted.push(sessionId)
+      return type === "state.get" ? { sessionId } : {}
+    },
+    getSessionId: () => sessionId,
+    getSessionFile: () => sessionFile,
+    getCwd: () => root,
+    updateSessionIdentity: () => {},
+    onEvent: () => () => {},
+    onCrash: () => () => {},
+    onClose: () => () => {},
+    dispose: async () => { disposed.push(sessionId) },
+  }) as unknown as WorkerSession
+  const supervisor = {
+    onEvent: () => () => {},
+    open: async (_cwd: string, sessionFile?: string) => sessionFile
+      ? makeWorker("root", parentFile)
+      : makeWorker(`child-${childIndex + 1}`, childFiles[childIndex++]!),
+  } as unknown as RuntimeSupervisor
+  const host = new SessionHost(supervisor, new EventHub())
+  try {
+    await host.openSession(root, parentFile)
+    const [first, second] = await Promise.all([
+      host.createChildSession({ parentSessionId: "root", agentId: "agent-a", cwd: root }),
+      host.createChildSession({ parentSessionId: "root", agentId: "agent-b", cwd: root }),
+    ])
+    assert.notEqual(first.sessionId, second.sessionId)
+    assert.deepEqual((await host.listChildSessions("root")).map(item => item.agentId).sort(), ["agent-a", "agent-b"])
+    await host.closeChildSession(first.sessionId)
+    assert.deepEqual(aborted, [first.sessionId])
+    assert.deepEqual(disposed, [first.sessionId])
+    assert.ok(host.getAttached(second.sessionId))
+    assert.ok(host.getAttached("root"))
+  } finally {
+    host.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("SessionHost closes root children and marks relations closed", async () => {
+  const root = join(tmpdir(), `piui-child-recovery-${randomUUID()}`)
+  const parentFile = join(root, "parent.jsonl")
+  const childFile = join(root, "child.jsonl")
+  mkdirSync(root, { recursive: true })
+  writeFileSync(parentFile, '{"type":"session","version":1,"id":"root","cwd":"' + root.replaceAll("\\", "\\\\") + '"}\n')
+  const disposed: string[] = []
+  const makeWorker = (sessionId: string, sessionFile: string) => ({
+    command: async (type: string) => type === "state.get" ? { sessionId } : {},
+    getSessionId: () => sessionId, getSessionFile: () => sessionFile, getCwd: () => root,
+    updateSessionIdentity: () => {}, onEvent: () => () => {}, onCrash: () => () => {}, onClose: () => () => {},
+    dispose: async () => { disposed.push(sessionId) },
+  }) as unknown as WorkerSession
+  const supervisor = {
+    onEvent: () => () => {},
+    open: async (_cwd: string, sessionFile?: string) => sessionFile === childFile
+      ? makeWorker("child", childFile)
+      : sessionFile ? makeWorker("root", parentFile) : makeWorker("child", childFile),
+  } as unknown as RuntimeSupervisor
+  const host = new SessionHost(supervisor, new EventHub())
+  try {
+    await host.openSession(root, parentFile)
+    const child = await host.createChildSession({ parentSessionId: "root", agentId: "retained", cwd: root })
+    assert.equal(child.sessionId, "child")
+    await host.closeSession("root")
+    assert.deepEqual(disposed.sort(), ["child", "root"])
+    const relations = JSON.parse(readFileSync(join(root, ".piui-child-sessions.json"), "utf8")) as Array<{ sessionId: string; closedAt?: string }>
+    assert.equal(typeof relations.find(item => item.sessionId === "child")?.closedAt, "string")
+  } finally { host.dispose(); rmSync(root, { recursive: true, force: true }) }
+})
+test("SessionHost rebinds a retained child runtime after host restart", async () => {
+  const root = join(tmpdir(), `piui-child-rebind-${randomUUID()}`)
+  const parentFile = join(root, "parent.jsonl")
+  const childFile = join(root, "child.jsonl")
+  mkdirSync(root, { recursive: true })
+  writeFileSync(parentFile, '{"type":"session","version":1,"id":"root","cwd":"' + root.replaceAll("\\", "\\\\") + '"}\n')
+  writeFileSync(childFile, '{"type":"session","version":1,"id":"child","cwd":"' + root.replaceAll("\\", "\\\\") + '"}\n')
+  const opened: string[] = []
+  const worker = (id: string, file: string) => ({
+    command: async (type: string) => type === "state.get" ? { sessionId: id } : {},
+    getSessionId: () => id, getSessionFile: () => file, getCwd: () => root,
+    updateSessionIdentity: () => {}, onEvent: () => () => {}, onCrash: () => () => {}, onClose: () => () => {}, dispose: async () => {},
+  }) as unknown as WorkerSession
+  const supervisor = { onEvent: () => () => {}, open: async (_cwd: string, file?: string) => {
+    opened.push(file ?? "new"); return file === parentFile ? worker("root", parentFile) : worker("child", childFile)
+  } } as unknown as RuntimeSupervisor
+  const first = new SessionHost(supervisor, new EventHub())
+  try {
+    await first.openSession(root, parentFile)
+    await first.createChildSession({ parentSessionId: "root", agentId: "retained", cwd: root })
+  } finally { first.dispose() }
+  const second = new SessionHost(supervisor, new EventHub())
+  try {
+    await second.openSession(root, parentFile)
+    const relation = await second.createChildSession({ parentSessionId: "root", agentId: "retained", cwd: root })
+    assert.equal(relation.sessionId, "child")
+    assert.equal(second.getAttached("child")?.sessionFile, childFile)
+    assert.ok(opened.includes(childFile))
+  } finally { second.dispose(); rmSync(root, { recursive: true, force: true }) }
 })

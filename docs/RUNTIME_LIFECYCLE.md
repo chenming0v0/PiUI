@@ -61,3 +61,8 @@ worker 冷启动耗时（spawn + SDK 加载 + 握手）是首次开会话的主�
   无法复用第一个的 worker；warm 的定位是"用户回来时第一个会话秒开"。
 - **消费即补**：warm 被领走（无论成败）立即补一个，形成自续链，
   高频开会话场景下每个会话都热启动。
+
+
+## Child session lifecycle
+
+A child has its own native session file and runtime lease. `subagent.abort` interrupts only the mapped child turn; `subagent.release` closes the mapped child relation and runtime. Closing a root recursively closes direct active children and persists `closedAt`. During close, reopening the same session file returns `RUNTIME_CLOSING`. On later host start, active relations rebind by reopening persisted child files; closed relations are not returned by `session.children`.

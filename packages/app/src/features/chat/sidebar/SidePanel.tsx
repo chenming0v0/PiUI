@@ -301,7 +301,7 @@ export function SidePanel({
     return subscribeToConnectionState(setConnectionState)
   }, [])
 
-  const { sessions, isLoading, isLoadingMore, hasMore, search, setSearch, loadMore, deleteSession, refresh } =
+  const { sessions, isLoading, isLoadingMore, hasMore, search, setSearch, loadMore, deleteSession, refresh, childrenByParent } =
     useSessionContext()
 
   const pinnedEntries = useSyncExternalStore(
@@ -315,8 +315,8 @@ export function SidePanel({
   const visibleSessions = useMemo(
     () =>
       currentDirectory
-        ? sessions.filter(session => isSameDirectory(session.directory, currentDirectory))
-        : sessions,
+        ? sessions.filter(session => isSameDirectory(session.directory, currentDirectory) && !session.parentSessionId)
+        : sessions.filter(session => !session.parentSessionId),
     [sessions, currentDirectory],
   )
   const visibleLookup = useMemo(() => new Map(visibleSessions.map(session => [session.id, session])), [visibleSessions])
@@ -777,6 +777,8 @@ export function SidePanel({
     selectedProjectIds,
     onToggleSessionSelection: toggleSessionSelection,
     onToggleProjectSelection: toggleProjectSelection,
+    inlineChildSessions: childrenByParent,
+    onSelectChildSession: handleSelect,
   }
 
   useEffect(() => {
@@ -1232,6 +1234,8 @@ export function SidePanel({
                   isEditMode={isEditMode}
                   selectedSessionIds={selectedSessionIds}
                   onToggleSessionSelection={toggleSessionSelection}
+                  inlineChildSessions={childrenByParent}
+                  onSelectChildSession={handleSelect}
                 />
               )}
             </div>

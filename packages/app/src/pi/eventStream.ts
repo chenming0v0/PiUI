@@ -23,6 +23,7 @@ import { notificationStore } from '../store/notificationStore'
 import { liveToolOutputStore, extractToolExecutionText } from './liveToolOutput'
 import { activeSessionStore } from '../store/activeSessionStore'
 import { serverStore } from '../store/serverStore'
+import { childSessionStore } from './childSessionStore.js'
 import { perfMark } from '../utils/perf'
 import { notifyReconnected, notifySessionIdle, notifySessionStarted } from '../hooks/useGlobalEvents'
 import {
@@ -71,6 +72,7 @@ type SessionsUpdatedPayload = {
   sourceSessionId?: string
   targetSessionId?: string
   targetCwd?: string
+  child?: import('./transport/index.js').PiChildSessionRecord
 }
 
 /**
@@ -396,6 +398,7 @@ class PiEventStream {
   }
 
   private handleSessionsUpdated(payload: SessionsUpdatedPayload | undefined): void {
+    if (payload?.child) childSessionStore.apply(payload.child)
     if (payload?.replaced && payload.sourceSessionId && payload.targetSessionId) {
       // Runtime replacement (fork/new/import): the worker now owns a
       // different session id. Drop the old session's cursors and keyed

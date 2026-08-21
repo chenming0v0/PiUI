@@ -57,18 +57,18 @@ const providerAuth = new ProviderAuthHost(async () => {
 })
 
 const pendingHostCalls = new Map<string, {
-  resolve: () => void
+  resolve: (value: JsonValue | undefined) => void
   reject: (error: Error) => void
   timer: NodeJS.Timeout
 }>()
 
-function callHost(call: WorkerHostCall): Promise<void> {
+function callHost(call: WorkerHostCall): Promise<JsonValue | undefined> {
   const id = randomUUID()
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingHostCalls.delete(id)
       reject(Object.assign(new Error("PiUI host call timed out"), { code: "HOST_CALL_TIMEOUT" }))
-    }, 15_000)
+    }, call.type === "subagent.runTurn" ? 24 * 60 * 60_000 : 15_000)
     timer.unref()
     pendingHostCalls.set(id, { resolve, reject, timer })
     process.send?.({ kind: "hostCall", id, generation: workerGeneration, call }, error => {
@@ -82,12 +82,22 @@ function callHost(call: WorkerHostCall): Promise<void> {
 }
 
 const hostActions: ExtensionHostActions = {
-  reserveReplacement: request => callHost({ type: "extensionReplacement.reserve", ...request }),
+  reserveReplacement: request => callHost({ type: "extensionReplacement.reserve", ...request }).then(() => undefined),
   commitReplacement: (reservationId, replacement) => {
     providerAuth.resetRuntime()
-    return callHost({ type: "extensionReplacement.commit", reservationId, replacement })
+    return callHost({ type: "extensionReplacement.commit", reservationId, replacement }).then(() => undefined)
   },
-  abortReplacement: reservationId => callHost({ type: "extensionReplacement.abort", reservationId }),
+  abortReplacement: reservationId => callHost({ type: "extensionReplacement.abort", reservationId }).then(() => undefined),
+  ensureSubagentSession: (sourceSessionId, agent) =>
+    callHost({ type: "subagent.ensure", sourceSessionId, agent }).then(value => value as JsonObject),
+  runSubagentTurn: (sourceSessionId, agent, task) =>
+    callHost({ type: "subagent.runTurn", sourceSessionId, agent, task }).then(value => value as JsonObject),
+  deliverSubagentMessage: (sourceSessionId, agentId, message) =>
+    callHost({ type: "subagent.deliverMessage", sourceSessionId, agentId, message }).then(value => value === true),
+  abortSubagent: (sourceSessionId, agentId) =>
+    callHost({ type: "subagent.abort", sourceSessionId, agentId }).then(() => undefined),
+  releaseSubagent: (sourceSessionId, agentId) =>
+    callHost({ type: "subagent.release", sourceSessionId, agentId }).then(() => undefined),
   requestShutdown: sessionId => {
     void callHost({ type: "extensionShutdown", sessionId }).catch(error => {
       console.error(`[piui-worker] extension shutdown request failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -387,7 +397,7 @@ process.on("message", (value: unknown) => {
     if (!pending || reply.generation !== workerGeneration) return
     pendingHostCalls.delete(reply.id)
     clearTimeout(pending.timer)
-    if (reply.ok) pending.resolve()
+    if (reply.ok) pending.resolve(reply.data)
     else pending.reject(Object.assign(new Error(reply.error.message), { code: reply.error.code }))
     return
   }

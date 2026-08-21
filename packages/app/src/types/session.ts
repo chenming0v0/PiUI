@@ -13,6 +13,8 @@ export interface UiSession {
   parentSessionPath?: string
   forkParentId?: string
   forkParentTitle?: string
+  parentSessionId?: string
+  childAgentId?: string
 }
 
 export interface PiSessionSummary {

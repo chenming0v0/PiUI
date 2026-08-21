@@ -21,6 +21,7 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "0.84.2",
     "@earendil-works/pi-tui": "0.84.2",
+    "@narumitw/pi-subagents": "^2.0.2",
     "@piui/protocol": "0.6.9",
     "jiti": "^2.7.0"
   },
