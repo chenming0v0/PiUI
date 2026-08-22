@@ -4,6 +4,7 @@ import { useContext } from 'react'
 import { SessionProvider } from './SessionContext'
 import { SessionContext } from './SessionContext.shared'
 import { activeSessionStore } from '../store/activeSessionStore'
+import { childSessionStore } from '../pi/childSessionStore'
 import type { SessionInfo } from '@earendil-works/pi-coding-agent'
 
 const mocks = vi.hoisted(() => ({
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   openPiSession: vi.fn(),
   deletePiSession: vi.fn<(cwd: string, sessionFile: string) => Promise<void>>(),
   currentDirectory: null as string | null,
+  listAllPiChildSessions: vi.fn(),
 }))
 
 vi.mock('../pi/controllers/index.js', () => ({
@@ -23,6 +25,10 @@ vi.mock('../pi/controllers/index.js', () => ({
 
 vi.mock('./useDirectory', () => ({
   useDirectory: () => ({ currentDirectory: mocks.currentDirectory }),
+}))
+
+vi.mock('../pi/transport/index.js', () => ({
+  listAllPiChildSessions: mocks.listAllPiChildSessions,
 }))
 
 function sessionInfo(id: string, cwd: string, name?: string): SessionInfo {
@@ -45,6 +51,8 @@ describe('SessionProvider', () => {
     mocks.loadPiSessions.mockResolvedValue([])
     mocks.loadPiSessionsForCwd.mockResolvedValue([])
     mocks.currentDirectory = null
+    mocks.listAllPiChildSessions.mockResolvedValue([])
+    childSessionStore.replace([])
     activeSessionStore.initialize({})
   })
 
@@ -100,5 +108,60 @@ describe('SessionProvider', () => {
 
     expect(mocks.deletePiSession).toHaveBeenCalledWith('/workspace', '/sessions/session-1.jsonl')
     expect(result.current?.sessions).toHaveLength(0)
+  })
+  it('materializes a relation-only child under its parent immediately', async () => {
+    mocks.loadPiSessions.mockResolvedValue([sessionInfo('parent', '/workspace', 'Parent')])
+    const { result } = renderHook(() => useContext(SessionContext), { wrapper: SessionProvider })
+    await waitFor(() => expect(result.current?.sessions).toHaveLength(1))
+
+    act(() => childSessionStore.apply({
+      version: 1,
+      kind: 'retained',
+      agentId: 'explorer',
+      sessionId: 'child',
+      sessionFile: '/sessions/child.jsonl',
+      parentSessionId: 'parent',
+      rootSessionId: 'parent',
+      cwd: '/workspace',
+      title: 'Inspect project',
+      createdAt: '2026-01-02T00:00:00.000Z',
+    }))
+
+    await waitFor(() => expect(result.current?.sessions).toHaveLength(2))
+    expect(result.current?.childrenByParent.get('parent')).toEqual([
+      expect.objectContaining({ id: 'child', title: 'Inspect project', childAgentId: 'explorer' }),
+    ])
+  })
+
+  it('removes a relation-only child when the relation closes', async () => {
+    mocks.loadPiSessions.mockResolvedValue([sessionInfo('parent', '/workspace', 'Parent')])
+    childSessionStore.replace([{
+      version: 1,
+      agentId: 'explorer',
+      sessionId: 'child',
+      sessionFile: '/sessions/child.jsonl',
+      parentSessionId: 'parent',
+      rootSessionId: 'parent',
+      cwd: '/workspace',
+      createdAt: '2026-01-02T00:00:00.000Z',
+    }])
+    mocks.listAllPiChildSessions.mockResolvedValue(childSessionStore.getSnapshot())
+    const { result } = renderHook(() => useContext(SessionContext), { wrapper: SessionProvider })
+    await waitFor(() => expect(result.current?.sessions).toHaveLength(2))
+
+    act(() => childSessionStore.apply({
+      version: 1,
+      agentId: 'explorer',
+      sessionId: 'child',
+      sessionFile: '/sessions/child.jsonl',
+      parentSessionId: 'parent',
+      rootSessionId: 'parent',
+      cwd: '/workspace',
+      createdAt: '2026-01-02T00:00:00.000Z',
+      closedAt: '2026-01-03T00:00:00.000Z',
+    }))
+
+    await waitFor(() => expect(result.current?.sessions).toHaveLength(1))
+    expect(result.current?.childrenByParent.get('parent')).toBeUndefined()
   })
 })

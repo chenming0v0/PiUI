@@ -8,4 +8,5 @@ export { toolRegistry, getToolConfig, getToolIcon, extractToolData, defaultExtra
 export * from './icons'
 
 // Renderers
-export { DefaultRenderer, TodoRenderer, TaskRenderer, hasTodos } from './renderers'
+export { DefaultRenderer, TodoRenderer, TaskRenderer, PiSubagentsRenderer, hasTodos } from './renderers'
+export { isPiSubagentsTool, parsePiSubagentsPresentation } from './piSubagentsPresentation'

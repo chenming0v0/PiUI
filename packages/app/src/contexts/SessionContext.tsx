@@ -15,6 +15,41 @@ import { sessionErrorHandler } from '../utils'
 import { clearSessionRuntimeState } from '../utils/sessionLifecycle'
 import { SessionContext, type SessionContextValue } from './SessionContext.shared'
 
+function mergeChildRelations(sessions: UiSession[], records: ReturnType<typeof childSessionStore.getSnapshot>): UiSession[] {
+  const relationById = new Map(records.map(record => [record.sessionId, record]))
+  const merged = sessions.map(session => {
+    const relation = relationById.get(session.id)
+    if (!relation) return session
+    return {
+      ...session,
+      parentSessionId: relation.parentSessionId,
+      childAgentId: relation.agentId,
+      childKind: relation.kind ?? 'retained',
+      childReadOnly: relation.capabilities?.prompt === false,
+      title: relation.title?.trim() || session.title,
+    }
+  })
+  const existingIds = new Set(merged.map(session => session.id))
+  for (const relation of records) {
+    if (existingIds.has(relation.sessionId)) continue
+    const createdAt = Date.parse(relation.createdAt)
+    const timestamp = Number.isFinite(createdAt) ? createdAt : Date.now()
+    merged.push({
+      id: relation.sessionId,
+      directory: relation.cwd,
+      title: relation.title?.trim() || relation.agentId,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      path: relation.sessionFile,
+      parentSessionId: relation.parentSessionId,
+      childAgentId: relation.agentId,
+      childKind: relation.kind ?? 'retained',
+      childReadOnly: relation.capabilities?.prompt === false,
+    })
+  }
+  return merged
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const { currentDirectory } = useDirectory()
   const [sessions, setSessions] = useState<UiSession[]>([])
@@ -23,6 +58,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [search, setSearch] = useState('')
   const requestIdRef = useRef(0)
   const allSessionsRef = useRef<UiSession[]>([])
+  const nativeSessionsRef = useRef<UiSession[]>([])
   const searchRef = useRef('')
   const retryTimerRef = useRef<number | null>(null)
   const fetchSessionsRef = useRef<(retryAttempt?: number) => Promise<void>>(() => Promise.resolve())
@@ -52,20 +88,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setIsLoading(true)
     try {
       const nativeSessions = await loadPiSessions()
-      const childRecords = childSessionStore.getSnapshot()
       const mapped = nativeSessions.map(piSessionInfoToUiSession).filter((session): session is UiSession => session !== null)
-      const childById = new Map(childRecords.map(record => [record.sessionId, record]))
-      for (const session of mapped) {
-        const relation = childById.get(session.id)
-        if (relation) { session.parentSessionId = relation.parentSessionId; session.childAgentId = relation.agentId }
-      }
       const onDisk = new Set(mapped.map(session => session.id))
       const now = Date.now()
       for (const [id, since] of pendingRef.current) {
         if (onDisk.has(id) || now - since > PENDING_TTL_MS) pendingRef.current.delete(id)
       }
-      const pending = allSessionsRef.current.filter(session => pendingRef.current.has(session.id))
-      const next = linkPiSessionForks([...pending, ...mapped])
+      const pending = nativeSessionsRef.current.filter(session => pendingRef.current.has(session.id))
+      nativeSessionsRef.current = [...pending, ...mapped]
+      const next = linkPiSessionForks(mergeChildRelations(nativeSessionsRef.current, childSessionStore.getSnapshot()))
       if (requestId !== requestIdRef.current) return
       allSessionsRef.current = next
       activeSessionStore.syncPiSummaries(next.map(session => ({
@@ -125,12 +156,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSessions(filterPiSessionList(allSessionsRef.current, search))
   }, [search])
   useEffect(() => {
-    if (childRecords.length === 0) return
-    const byId = new Map(childRecords.map(record => [record.sessionId, record]))
-    const next = allSessionsRef.current.map(session => {
-      const relation = byId.get(session.id)
-      return relation ? { ...session, parentSessionId: relation.parentSessionId, childAgentId: relation.agentId } : session
-    })
+    const rootsAndForks = allSessionsRef.current.filter(session => !session.childAgentId)
+    const nativeSessions = nativeSessionsRef.current.length > 0 ? nativeSessionsRef.current : rootsAndForks
+    const next = linkPiSessionForks(mergeChildRelations(nativeSessions, childRecords))
     allSessionsRef.current = next
     setSessions(filterPiSessionList(next, searchRef.current))
   }, [childRecords])
@@ -151,7 +179,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const registerSession = useCallback((session: UiSession) => {
     pendingRef.current.set(session.id, Date.now())
-    allSessionsRef.current = [session, ...allSessionsRef.current.filter(item => item.id !== session.id)]
+    nativeSessionsRef.current = [session, ...nativeSessionsRef.current.filter(item => item.id !== session.id)]
+    allSessionsRef.current = mergeChildRelations(nativeSessionsRef.current, childSessionStore.getSnapshot())
     setSessions(filterPiSessionList(allSessionsRef.current, searchRef.current))
     // 落盘广播丢失（消息发送失败、worker 崩了）时，靠延迟对账把幽灵
     // 条目清出列表
@@ -186,7 +215,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     clearSessionRuntimeState(id)
     paneLayoutStore.clearSession(id)
     pendingRef.current.delete(id)
-    allSessionsRef.current = allSessionsRef.current.filter(item => item.id !== id)
+    nativeSessionsRef.current = nativeSessionsRef.current.filter(item => item.id !== id)
+    allSessionsRef.current = mergeChildRelations(nativeSessionsRef.current, childSessionStore.getSnapshot())
     setSessions(filterPiSessionList(allSessionsRef.current, search))
     // 广播删除：其他列表消费者（useSessions 等独立实例）不共享本 context
     // 的状态，需要事件触发重拉，否则删除后它们的列表一直显示旧数据。

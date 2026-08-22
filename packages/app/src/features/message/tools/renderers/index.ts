@@ -4,3 +4,8 @@ export { QuestionRenderer } from './QuestionRenderer'
 export { TodoRenderer } from './TodoRenderer'
 export { hasTodos } from './todoUtils'
 export { TaskRenderer } from './TaskRenderer'
+
+export { PiSubagentsRenderer } from './PiSubagentsRenderer'
+
+
+export { SubagentItem } from './SubagentItem'

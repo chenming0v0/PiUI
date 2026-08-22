@@ -73,6 +73,7 @@ type SessionsUpdatedPayload = {
   targetSessionId?: string
   targetCwd?: string
   child?: import('./transport/index.js').PiChildSessionRecord
+  projection?: Record<string, unknown>
 }
 
 /**
@@ -338,7 +339,7 @@ class PiEventStream {
         }
         break
       case 'sessions.updated':
-        this.handleSessionsUpdated(envelope.payload as SessionsUpdatedPayload | undefined)
+        this.handleSessionsUpdated(envelope.payload as SessionsUpdatedPayload | undefined, sessionId ?? undefined)
         break
       case 'sessions.activity':
         this.handleActivitySnapshot(envelope.payload as unknown as SessionsActivitySnapshot)
@@ -397,8 +398,13 @@ class PiEventStream {
     }
   }
 
-  private handleSessionsUpdated(payload: SessionsUpdatedPayload | undefined): void {
+  private handleSessionsUpdated(payload: SessionsUpdatedPayload | undefined, streamSessionId?: string): void {
     if (payload?.child) childSessionStore.apply(payload.child)
+    const projectionSessionId = streamSessionId ?? payload?.sessionId
+    if (payload?.projection && projectionSessionId) {
+      this.scheduleBranchRefresh(projectionSessionId)
+      this.scheduleStateRefresh(projectionSessionId)
+    }
     if (payload?.replaced && payload.sourceSessionId && payload.targetSessionId) {
       // Runtime replacement (fork/new/import): the worker now owns a
       // different session id. Drop the old session's cursors and keyed

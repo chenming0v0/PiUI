@@ -16,6 +16,7 @@ import { OutlineIndex } from '../../components/OutlineIndex'
 import { buildOutlineSourceEntries } from '../../components/outlineIndexModel'
 import { selectPiTimelineItemsCached } from '../../pi/selectors/timelineCache.js'
 import { piEventStream } from '../../pi/eventStream.js'
+import { childSessionStore } from '../../pi/childSessionStore.js'
 import { bashPendingStore } from '../../pi/bashPendingStore'
 import {
   abortPiOperation,
@@ -221,6 +222,9 @@ export function PiChatPane({
   navigatePaneToSession,
 }: PiChatPaneProps) {
   const { t } = useTranslation(['chat', 'common'])
+  const childRelations = useSyncExternalStore(childSessionStore.subscribe, childSessionStore.getSnapshot, childSessionStore.getSnapshot)
+  const projectionRelation = sessionId ? childRelations.find(record => record.sessionId === sessionId && record.kind === 'projection') : undefined
+  const isProjectionSession = Boolean(projectionRelation)
   const onEnterSessionRef = useRef(onEnterSession)
   const onNewChatRef = useRef(onNewChat)
   const { currentDirectory, addDirectory } = useDirectory()
@@ -293,6 +297,18 @@ export function PiChatPane({
     return () => piEventStream.disconnect(sessionId)
   }, [activeServerGeneration, activeServer?.id, activeServer?.token, activeServer?.url, sessionId, sessionLoadError, sessionUnavailable])
 
+  useEffect(() => {
+    const childSessionIds = allSessions
+      .filter(session => session.parentSessionId && session.id !== sessionId)
+      .map(session => session.id)
+    for (const childSessionId of childSessionIds) {
+      piEventStream.connect(childSessionId)
+      if (!piBranchStore.getData(childSessionId)) void loadPiSessionData(childSessionId).catch(() => undefined)
+    }
+    return () => {
+      for (const childSessionId of childSessionIds) piEventStream.disconnect(childSessionId)
+    }
+  }, [activeServerGeneration, activeServer?.id, activeServer?.token, activeServer?.url, allSessions, sessionId])
   // Fork 带来的待编辑文本：进入目标会话时取走，灌进输入框。
   // fork 的 replacement 事件比命令结果先到时，导航会先于 stash 发生，
   // 所以既要在 sessionId 变化时尝试，也要订阅 stash 通知补漏；
@@ -1666,6 +1682,7 @@ export function PiChatPane({
       />
 
       <ProjectTrustPrompt cwd={currentDirectory} />
+      {isProjectionSession && <div className="absolute bottom-24 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border-weak bg-surface-raised px-3 py-1 text-xs text-text-400">Temporary · read-only projection</div>}
 
       <div ref={inputBoxWrapperRef} className="absolute bottom-0 left-0 right-0 z-10 pointer-events-none">
         <div className="pointer-events-auto">
@@ -1675,6 +1692,7 @@ export function PiChatPane({
             sessionId={sessionId}
             rootPath={inputRootPath}
             onSend={handleSend}
+            disabled={isProjectionSession}
             onCommand={handleCommand}
             onCycleModel={direction => sessionId && void cyclePiModel(sessionId, direction).then(() => refreshPiSessionState(sessionId)).catch(() => undefined)}
             onCycleThinkingLevel={() => sessionId && void cyclePiThinkingLevel(sessionId).then(() => refreshPiSessionState(sessionId)).catch(() => undefined)}

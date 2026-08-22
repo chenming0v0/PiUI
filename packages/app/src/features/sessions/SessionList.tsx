@@ -436,10 +436,12 @@ export function SessionListItem({
     () => pinnedEntries.some(entry => entry.sessionId === session.id),
     [pinnedEntries, session.id],
   )
+  const isChildSession = Boolean(session.parentSessionId || session.childKind)
+  const childLabel = session.childAgentId ? `${session.childAgentId}${session.childKind === 'projection' ? ' · temporary' : ''}` : undefined
   const sessionTitleDetails = [
     session.title,
     session.isNamed && session.firstMessage ? session.firstMessage : undefined,
-    session.parentSessionPath ? `Forked from ${session.forkParentTitle || 'another session'}` : undefined,
+    isChildSession ? `Child session${childLabel ? ` · ${childLabel}` : ''}` : session.parentSessionPath ? `Forked from ${session.forkParentTitle || 'another session'}` : undefined,
     session.directory,
     typeof session.messageCount === 'number' ? `${session.messageCount} messages` : undefined,
   ].filter(Boolean).join('\n')
@@ -664,7 +666,7 @@ export function SessionListItem({
             </>
           ) : hasUnreadCompletedNotification ? (
             <span className="absolute w-1.5 h-1.5 rounded-full bg-accent-main-100" />
-          ) : session.parentSessionPath ? (
+          ) : (isChildSession || session.parentSessionPath) ? (
             <GitBranchIcon size={10} className="text-text-500" aria-hidden="true" />
           ) : null}
         </span>

@@ -82,7 +82,12 @@ export type PiSessionListResult = SessionInfo[]
 
 export type PiChildSessionRecord = {
   version: 1
+  kind?: 'retained' | 'projection'
+  capabilities?: { prompt: boolean; steer: boolean; followUp: boolean; abort: boolean; close: boolean }
+  sourceToolCallId?: string
+  sourceItemKey?: string
   agentId: string
+  taskPath?: string
   sessionId: string
   sessionFile: string
   parentSessionId: string
@@ -391,12 +396,15 @@ export function previewPiSession(sessionId: string, params: PiBranchGetParams = 
 }
 
 export function createPiChildSession(
-  params: { parentSessionId: string; agentId: string; cwd: string; title?: string },
+  params: { parentSessionId: string; agentId: string; taskPath?: string; cwd: string; title?: string },
   signal?: AbortSignal,
 ): Promise<PiChildSessionRecord> {
   return postPiGlobalCommand<PiChildSessionRecord>("session.child.create", params, signal)
 }
 
+export function createPiProjectionSession(params: { parentSessionId: string; toolCallId: string; itemKey: string; cwd: string; title?: string; agentId?: string }, signal?: AbortSignal): Promise<PiChildSessionRecord> {
+  return postPiGlobalCommand<PiChildSessionRecord>('session.projection.create', params, signal)
+}
 export function listPiChildSessions(parentSessionId: string, signal?: AbortSignal): Promise<PiChildSessionRecord[]> {
   return postPiGlobalCommand<PiChildSessionRecord[]>("session.children", { parentSessionId }, signal)
 }

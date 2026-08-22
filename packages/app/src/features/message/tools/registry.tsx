@@ -373,6 +373,10 @@ export const toolRegistry: ToolRegistry = [
     match: exact('task'),
     icon: <TaskIcon />,
   },
+  {
+    match: exact('subagent_spawn', 'subagent_send', 'subagent_consult', 'subagent'),
+    icon: <TaskIcon />,
+  },
 
   // Read file
   {

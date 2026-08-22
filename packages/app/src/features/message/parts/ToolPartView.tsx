@@ -16,6 +16,7 @@ import {
   DefaultRenderer,
   TodoRenderer,
   TaskRenderer,
+  PiSubagentsRenderer,
   hasTodos,
 } from '../tools'
 import { MSG_SPACING } from '../messageSpacing'
@@ -456,6 +457,10 @@ const ToolBody = memo(function ToolBody({
 
   if (lowerTool === 'task') {
     return <TaskRenderer execution={execution} partKey={partKey} data={data} onFullscreenChange={onFullscreenChange} />
+  }
+
+  if (['subagent_spawn', 'subagent_send', 'subagent_consult', 'subagent'].includes(lowerTool)) {
+    return <PiSubagentsRenderer execution={execution} partKey={partKey} data={data} onFullscreenChange={onFullscreenChange} />
   }
 
   if (lowerTool.includes('todo') && hasTodos(execution)) {

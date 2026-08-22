@@ -171,6 +171,7 @@ function BranchSummaryItemView({ item }: { item: PiBranchSummaryItem }) {
 }
 
 function CustomMessageItemView({ item }: { item: PiCustomMessageItem }) {
+  if (item.customType === 'pi-subagent-completion') return null
   const text = typeof item.content === 'string'
     ? item.content
     : item.content

@@ -15,6 +15,8 @@ export interface UiSession {
   forkParentTitle?: string
   parentSessionId?: string
   childAgentId?: string
+  childKind?: 'retained' | 'projection'
+  childReadOnly?: boolean
 }
 
 export interface PiSessionSummary {
