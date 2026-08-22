@@ -1,3 +1,6 @@
+> **相关任务强制入口：** 开始阅读、分析、计划、实现、测试、审查或验收前，必须先完整阅读 `C:\Users\HEI\Desktop\辰林编译\PiUI\须知.md`，并在第一条工作记录中明确提及该文件；OpenCodeUI Task 源码和 `temp\pi-extensions\packages\pi-subagents` 真实插件语义是唯一基准。
+>
+
 # Pi SDK API Matrix
 
 Baseline: `@earendil-works/pi-coding-agent@0.81.1` with the local SDK export patch in `patches/`.

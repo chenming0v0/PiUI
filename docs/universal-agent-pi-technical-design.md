@@ -1,3 +1,8 @@
+> **相关任务强制入口：** 开始阅读、分析、计划、实现、测试、审查或验收前，必须先完整阅读 `C:\Users\HEI\Desktop\辰林编译\PiUI\须知.md`，并在第一条工作记录中明确提及该文件；OpenCodeUI Task 源码和 `temp\pi-extensions\packages\pi-subagents` 真实插件语义是唯一基准。
+> **强制前置阅读：** 开始本文件涉及的任何分析、计划、实现、测试或验收前，必须先完整阅读仓库根目录 `须知.md`。涉及 OpenCodeUI Task、Child Session、子代理或 `pi-subagents` 时，还必须以该文件列出的源码为唯一依据；未阅读不得开始工作。
+>
+> 须知路径：`C:\Users\HEI\Desktop\辰林编译\PiUI\须知.md`
+>
 # Universal Agent 应用技术设计与工程交接文档
 
 > 文档状态：历史设计稿
