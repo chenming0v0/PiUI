@@ -114,6 +114,29 @@ PiUI API 使用本地 auth token。token 默认位于：
 | `PIUI_SDK_PATH` | 空 | 指定 Pi SDK 路径 |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Pi agent 配置目录 |
 | `PI_CODING_AGENT_SESSION_DIR` | 自动 | Pi session 文件目录 |
+| `PIUI_NATIVE_TASK_EXTENSION` | 自动查找 | 指定 native task 扩展入口文件或插件目录 |
+| `PIUI_NATIVE_TASK_ROOT` | 自动查找 | 指定包含 `src/index.ts` 的 native task 插件目录 |
+| `PIUI_PROJECT_ROOT` | 空 | 指定默认查找 native task 插件的项目根目录 |
+
+### Native task 插件
+
+PiUI 的 `task` 工具来自独立的 `pi-native-task` 插件。插件只暴露这一个工具；每次调用都会创建真实的 Pi child session，并由 Pi 原生 JSONL 自动持久化。PiUI 不创建虚拟会话或外置 transcript。
+
+开发仓库会自动查找 `temp/pi-native-task`。由于 `temp/` 不属于主仓库发布内容，生产环境或干净 checkout 必须安装独立插件，并通过环境变量指定入口：
+
+```powershell
+$env:PIUI_NATIVE_TASK_ROOT = "C:\\opt\\pi-native-task"
+npm run pi-worker -- web
+```
+
+也可以直接指定入口文件：
+
+```powershell
+$env:PIUI_NATIVE_TASK_EXTENSION = "C:\\opt\\pi-native-task\\src\\index.ts"
+npm run pi-worker -- web
+```
+
+如果显式路径不存在，worker 会以 `NATIVE_TASK_EXTENSION_NOT_FOUND` 错误启动失败，而不会静默退回旧的子代理实现。
 
 设置示例：
 

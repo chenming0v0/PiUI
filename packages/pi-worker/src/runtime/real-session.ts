@@ -13,6 +13,7 @@ import type {
 import type { ImageInput, JsonObject, JsonValue, RegistrySnapshot, SessionActivityStatus } from "@piui/protocol"
 import { isJsonObject, requireJsonValue } from "@piui/protocol"
 import { getLoadedSdk } from "../sdk-host.js"
+import { resolveNativeTaskExtensionPath } from "../native-task-extension.js"
 import { configuredSessionDir, normalizeCwd, resolveUserPath } from "./catalog.js"
 import { ExtensionUiBridge } from "./extension-ui-bridge.js"
 import {
@@ -196,10 +197,14 @@ const createDefaultRuntime = (modelRuntime?: ModelRuntime): CreateAgentSessionRu
     } = getLoadedSdk().sdk
     const globalSettings = SettingsManager.create(cwd, agentDir, { projectTrusted: false })
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false })
+    const nativeTaskExtension = resolveNativeTaskExtensionPath(process.env, cwd)
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
       settingsManager,
+      resourceLoaderOptions: nativeTaskExtension.path
+        ? { additionalExtensionPaths: [nativeTaskExtension.path] }
+        : undefined,
       // 共享 ModelRuntime：同一进程内所有会话复用同一个模型/认证实例
       // （SDK 原生支持，见 createAgentSessionServices 的 modelRuntime 参数）。
       modelRuntime,
