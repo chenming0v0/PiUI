@@ -171,3 +171,46 @@ describe('selectPiTimelineItems live/persisted key handover', () => {
     expect(items.some(i => i.kind === 'assistant_message' && i.entryId === 'live-a1' && i.isStreaming)).toBe(true)
   })
 })
+
+describe('selectPiTimelineItems projection entries', () => {
+  const projection = (id: string, version: number, messages: unknown[]) => ({
+    type: 'custom',
+    id,
+    parentId: null,
+    timestamp: `2026-01-01T00:00:0${version}.000Z`,
+    customType: 'piui-subagent-projection',
+    data: {
+      parentSessionId: 'parent-1',
+      sourceToolCallId: 'call-1',
+      sourceItemKey: 'consult',
+      projectionVersion: version,
+      transcript: messages,
+    },
+  }) as unknown as SessionEntry
+
+  it('turns projection transcript into assistant timeline items', () => {
+    const items = selectPiTimelineItems(page([
+      projection('p1', 1, [{ role: 'assistant', content: [{ type: 'text', text: 'working' }], timestamp: 1 }]),
+    ]))
+    expect(items).toHaveLength(1)
+    expect(items[0]?.kind).toBe('assistant_message')
+    expect((items[0] as any).blocks[0]).toMatchObject({ type: 'text', text: 'working' })
+  })
+
+  it('keeps only the latest cumulative projection snapshot', () => {
+    const items = selectPiTimelineItems(page([
+      projection('p1', 1, [{ role: 'assistant', content: [{ type: 'text', text: 'old' }], timestamp: 1 }]),
+      projection('p2', 2, [{ role: 'assistant', content: [{ type: 'text', text: 'new' }], timestamp: 2 }]),
+    ]))
+    expect(items).toHaveLength(1)
+    expect((items[0] as any).blocks[0]).toMatchObject({ type: 'text', text: 'new' })
+  })
+
+  it('preserves tool calls in projection transcript blocks', () => {
+    const items = selectPiTimelineItems(page([
+      projection('p1', 1, [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tool-1', name: 'ls', arguments: { path: '.' } }], timestamp: 1 }]),
+    ]))
+    expect(items).toHaveLength(1)
+    expect((items[0] as any).blocks[0]).toMatchObject({ type: 'toolCall', name: 'ls' })
+  })
+})

@@ -35,6 +35,7 @@ import {
   refreshPiSessionState,
   loadPiModels,
   loadPiSessionData,
+  retryPiSessionData,
   navigatePiTree,
   newPiSessionFrom,
   openPiSession,
@@ -279,7 +280,7 @@ export function PiChatPane({
     if (!sessionId || isRetryingSession) return
     setIsRetryingSession(true)
     try {
-      await loadPiSessionData(sessionId)
+      await retryPiSessionData(sessionId)
     } catch {
       // 错误已写入 branch store，由页面状态展示
     } finally {

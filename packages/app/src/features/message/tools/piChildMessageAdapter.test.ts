@@ -45,6 +45,17 @@ describe('adaptPiChildMessages', () => {
     expect(messages[0]?.parts[0]).toMatchObject({ type: 'text', text: 'new partial' })
   })
 
+
+  it('renders only the latest cumulative snapshot for the same projection source', () => {
+    const page = branch([
+      { type: 'custom', id: 'snapshot-1', parentId: null, timestamp: '2026-01-01T00:00:01.000Z', customType: 'piui-subagent-projection', data: { parentSessionId: 'parent-1', sourceToolCallId: 'call-1', sourceItemKey: 'consult', projectionVersion: 1, status: 'running', transcript: [{ role: 'assistant', content: [{ type: 'text', text: 'Reading' }], timestamp: 1 }] } },
+      { type: 'custom', id: 'snapshot-2', parentId: 'snapshot-1', timestamp: '2026-01-01T00:00:02.000Z', customType: 'piui-subagent-projection', data: { parentSessionId: 'parent-1', sourceToolCallId: 'call-1', sourceItemKey: 'consult', projectionVersion: 2, status: 'completed', transcript: [{ role: 'assistant', content: [{ type: 'text', text: 'Reading' }, { type: 'text', text: 'Done' }], timestamp: 2 }] } },
+    ] as unknown as PiBranchPage['items'])
+    const messages = adaptPiChildMessages('projection-1', page)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.parts.filter(part => part.type === 'text').map(part => part.text)).toEqual(['Reading', 'Done'])
+  })
+
   it('keeps failed tool output as an error state', () => {
     const page = branch([
       { type: 'message', id: 'assistant-1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'read', arguments: {} }], api: 'test', provider: 'test', model: 'test', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'toolUse', timestamp: 1 } },

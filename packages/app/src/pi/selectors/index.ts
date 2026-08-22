@@ -64,7 +64,7 @@ export function buildPiHistoryItems(branch: PiBranchPage): PiTimelineItem[] {
   // 的 bash（`!cmd` / `/bash cmd`）才会并组，与 AI 连续工具调用一致。
   let lastBashGroup: PiBashExecutionGroupItem | undefined
 
-  for (const entry of branch.items) {
+  for (const entry of selectLatestProjectionEntries(branch.items)) {
     const timestamp = parseTime(entry.timestamp)
     const renderKey = branch.client?.stableEntryIds?.[entry.id]
 
@@ -147,6 +147,16 @@ export function buildPiHistoryItems(branch: PiBranchPage): PiTimelineItem[] {
         details: entry.details,
       } as PiBranchSummaryItem)
       lastBashGroup = undefined
+    } else if (entry.type === 'custom') {
+      const data = entry.customType === 'piui-subagent-projection' ? entry.data : undefined
+      for (const [index, raw] of projectionTimelineMessages(data).entries()) {
+        if (raw.role !== 'assistant') continue
+        const content = Array.isArray(raw.content) ? raw.content : typeof raw.content === 'string' ? [{ type: 'text', text: raw.content }] : []
+        if (content.length === 0) continue
+        const message = { role: 'assistant', content, timestamp: typeof raw.timestamp === 'number' ? raw.timestamp : Date.now(), api: '', provider: '', model: '', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop' } as unknown as AssistantMessage
+        items.push({ kind: 'assistant_message', entryId: `${entry.id}:projection:${index}`, timestamp, rawEntry: entry, message, blocks: message.content, toolResults: {}, renderKey })
+      }
+      lastBashGroup = undefined
     } else if (entry.type === 'custom_message') {
       items.push({
         kind: 'custom_message',
@@ -163,7 +173,6 @@ export function buildPiHistoryItems(branch: PiBranchPage): PiTimelineItem[] {
       entry.type === 'thinking_level_change' ||
       entry.type === 'model_change' ||
       entry.type === 'label' ||
-      entry.type === 'custom' ||
       entry.type === 'session_info'
     ) {
       // Not consumed in the conversation flow: model and thinking level
@@ -188,6 +197,36 @@ export function buildPiHistoryItems(branch: PiBranchPage): PiTimelineItem[] {
   }
 
   return items
+}
+
+function selectLatestProjectionEntries(items: PiBranchPage['items']): PiBranchPage['items'] {
+  const latest = new Map<string, PiBranchPage['items'][number]>()
+  const keyFor = (entry: PiBranchPage['items'][number]): string | undefined => {
+    const data = entry.type === 'custom' && entry.customType === 'piui-subagent-projection' ? entry.data : undefined
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined
+    const value = data as Record<string, unknown>
+    return typeof value.parentSessionId === 'string' && typeof value.sourceToolCallId === 'string' && typeof value.sourceItemKey === 'string' ? `${value.parentSessionId}:${value.sourceToolCallId}:${value.sourceItemKey}` : undefined
+  }
+  const order = (entry: PiBranchPage['items'][number]): string => {
+    const data = entry.type === 'custom' ? entry.data : undefined
+    const value = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : undefined
+    const version = value?.projectionVersion ?? value?.version ?? value?.sequence ?? value?.revision
+    return typeof version === 'number' ? `0:${String(version).padStart(20, "0")}` : `1:${entry.timestamp}:${entry.id}`
+  }
+  for (const entry of items) {
+    const key = keyFor(entry)
+    if (!key) continue
+    const previous = latest.get(key)
+    if (!previous || order(entry) >= order(previous)) latest.set(key, entry)
+  }
+  return items.filter(entry => { const key = keyFor(entry); return !key || latest.get(key) === entry })
+}
+
+function projectionTimelineMessages(data: unknown): Array<Record<string, unknown>> {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return []
+  const value = data as Record<string, unknown>
+  const raw = [value.messages, value.childMessages, value.transcript].find(item => Array.isArray(item) && item.length)
+  return Array.isArray(raw) ? raw.filter(item => item && typeof item === 'object' && !Array.isArray(item)) as Array<Record<string, unknown>> : []
 }
 
 /**

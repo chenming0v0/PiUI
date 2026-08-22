@@ -6,6 +6,8 @@ import { piSessionInfoStore, piBranchStore, piSessionStateStore, piModelsStore }
 import { mergeLatestBranchPage } from '../branchMerge.js'
 import { serverStore } from '../../store/serverStore'
 import type { PiBranchPage } from '../domain/index.js'
+import { isSessionNotFoundError } from '../../utils/sessionErrors.js'
+import { clearPiSessionLoadSuppression, isPiSessionLoadSuppressed, suppressPiSessionLoad } from '../sessionLoadGuard.js'
 
 /**
  * Load a session's native slash commands (extension commands, prompt
@@ -108,6 +110,7 @@ const BRANCH_PAGE_LIMIT = 100
 const BRANCH_PAGE_MAX_BYTES = 2 * 1024 * 1024
 
 export async function loadPiSessionData(sessionId: string, signal?: AbortSignal): Promise<void> {
+  if (isPiSessionLoadSuppressed(sessionId)) return
   const generation = serverStore.getActiveServerGeneration()
   const flightKey = `${generation}:${sessionId}`
   const existing = sessionDataFlights.get(flightKey)
@@ -137,6 +140,7 @@ async function loadPiSessionDataOnce(sessionId: string, signal?: AbortSignal): P
       return
     } catch (error) {
       lastError = error
+      if (isSessionNotFoundError(error)) suppressPiSessionLoad(sessionId)
       if (!isSessionBusyError(error) && !isTransientServerError(error)) break
       if (attempt === 2) break
       await waitForRetry(150 * (attempt + 1), undefined)
@@ -144,7 +148,7 @@ async function loadPiSessionDataOnce(sessionId: string, signal?: AbortSignal): P
   }
 
   if (serverStore.getActiveServerGeneration() !== serverGeneration) return
-  console.error('Failed to load session data:', lastError)
+  if (!isSessionNotFoundError(lastError)) console.error('Failed to load session data:', lastError)
   piSessionStateStore.setError(sessionId, lastError as Error)
   piBranchStore.setError(sessionId, lastError as Error)
   throw lastError
@@ -243,8 +247,15 @@ export async function loadMorePiBranchEntries(sessionId: string, signal?: AbortS
  * Used by the event stream when head revision changes.
  */
 export async function refreshPiBranch(sessionId: string, signal?: AbortSignal): Promise<void> {
+  if (isPiSessionLoadSuppressed(sessionId)) return
   const serverGeneration = serverStore.getActiveServerGeneration()
-  const latest = await transport.getPiBranchPage(sessionId, { limit: BRANCH_PAGE_LIMIT, maxBytes: BRANCH_PAGE_MAX_BYTES }, signal)
+  let latest: PiBranchPage
+  try {
+    latest = await transport.getPiBranchPage(sessionId, { limit: BRANCH_PAGE_LIMIT, maxBytes: BRANCH_PAGE_MAX_BYTES }, signal)
+  } catch (error) {
+    if (isSessionNotFoundError(error)) suppressPiSessionLoad(sessionId)
+    throw error
+  }
   if (serverStore.getActiveServerGeneration() !== serverGeneration) return
   piBranchStore.setData(sessionId, mergeLatestBranchPage(piBranchStore.getData(sessionId), latest))
 }
@@ -254,10 +265,22 @@ export async function refreshPiBranch(sessionId: string, signal?: AbortSignal): 
  * Used by the event stream when state-only events arrive.
  */
 export async function refreshPiSessionState(sessionId: string, signal?: AbortSignal): Promise<void> {
+  if (isPiSessionLoadSuppressed(sessionId)) return
   const serverGeneration = serverStore.getActiveServerGeneration()
-  const state = await transport.getPiSessionState(sessionId, signal)
+  let state: JsonValue
+  try {
+    state = await transport.getPiSessionState(sessionId, signal)
+  } catch (error) {
+    if (isSessionNotFoundError(error)) suppressPiSessionLoad(sessionId)
+    throw error
+  }
   if (serverStore.getActiveServerGeneration() !== serverGeneration) return
   piSessionStateStore.setState(sessionId, state as JsonObject)
+}
+
+export function retryPiSessionData(sessionId: string, signal?: AbortSignal): Promise<void> {
+  clearPiSessionLoadSuppression(sessionId)
+  return loadPiSessionData(sessionId, signal)
 }
 
 /**

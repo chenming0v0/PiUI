@@ -21,8 +21,10 @@ import { extensionTuiStore } from './extensionTuiStore'
 import { commandFeedbackStore } from './commandFeedbackStore'
 import { notificationStore } from '../store/notificationStore'
 import { liveToolOutputStore, extractToolExecutionText } from './liveToolOutput'
+import { liveToolPresentationStore } from './liveToolPresentation'
 import { activeSessionStore } from '../store/activeSessionStore'
 import { serverStore } from '../store/serverStore'
+import { isPiSessionLoadSuppressed } from './sessionLoadGuard.js'
 import { childSessionStore } from './childSessionStore.js'
 import { perfMark } from '../utils/perf'
 import { notifyReconnected, notifySessionIdle, notifySessionStarted } from '../hooks/useGlobalEvents'
@@ -119,6 +121,7 @@ class PiEventStream {
       this.cursors.delete(eventStreamKey({ kind: 'session', id: sessionId }))
       this.clearRefreshTimers(sessionId)
       liveToolOutputStore.clearSession(sessionId)
+      liveToolPresentationStore.clearSession(sessionId)
     } else {
       this.refCounts.set(sessionId, count - 1)
       return
@@ -513,13 +516,16 @@ class PiEventStream {
       case 'tool_execution_end':
         if ('toolCallId' in event && typeof event.toolCallId === 'string') {
           liveToolOutputStore.delete(event.toolCallId)
+          liveToolPresentationStore.delete(event.toolCallId)
         }
         this.scheduleBranchRefresh(sessionId)
         break
       case 'tool_execution_update': {
         if ('toolCallId' in event && typeof event.toolCallId === 'string') {
-          const text = extractToolExecutionText('partialResult' in event ? event.partialResult : undefined)
+          const partialResult = 'partialResult' in event ? event.partialResult : undefined
+          const text = extractToolExecutionText(partialResult)
           if (text) liveToolOutputStore.set(event.toolCallId, sessionId, text)
+          liveToolPresentationStore.set(event.toolCallId, sessionId, partialResult)
         }
         this.scheduleStateRefresh(sessionId)
         break
@@ -608,6 +614,7 @@ class PiEventStream {
   }
 
   private scheduleBranchRefresh(sessionId: string): void {
+    if (isPiSessionLoadSuppressed(sessionId)) return
     if (this.branchRefreshTimers.has(sessionId)) return
     const timer = setTimeout(() => {
       this.branchRefreshTimers.delete(sessionId)
@@ -617,6 +624,7 @@ class PiEventStream {
   }
 
   private scheduleStateRefresh(sessionId: string): void {
+    if (isPiSessionLoadSuppressed(sessionId)) return
     if (this.stateRefreshTimers.has(sessionId)) return
     const timer = setTimeout(() => {
       this.stateRefreshTimers.delete(sessionId)

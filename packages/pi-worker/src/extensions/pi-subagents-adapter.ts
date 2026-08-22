@@ -11,6 +11,7 @@ const PRESENTATION_TOOLS = new Set(["subagent_spawn", "subagent_send", "subagent
 
 export function createPiSubagentsAdapter(getParentSessionId: () => string, host: ExtensionHostActions, registerExtension: typeof subagentsExtension = subagentsExtension): (pi: ExtensionAPI) => void {
   return pi => {
+    const projectionSessions = new Map<string, string>()
     const wrappedPi = new Proxy(pi, { get(target, property, receiver) {
       if (property !== "registerTool") return Reflect.get(target, property, receiver)
       return (tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) => {
@@ -22,11 +23,11 @@ export function createPiSubagentsAdapter(getParentSessionId: () => string, host:
           let consultUpdateChain = Promise.resolve()
           if (tool.name === "subagent_consult" || tool.name === "subagent") {
             args[3] = (partial: unknown) => {
-              consultUpdateChain = consultUpdateChain.then(() => projectConsultPresentationUpdate(parentSessionId, toolCallId, tool.name, args[1], partial, host, originalUpdate))
+              consultUpdateChain = consultUpdateChain.then(() => projectConsultPresentationUpdate(parentSessionId, toolCallId, tool.name, args[1], partial, host, projectionSessions, originalUpdate))
             }
           } else if (tool.name === "subagent_spawn" || tool.name === "subagent_send") {
             args[3] = (partial: unknown) => {
-              void projectRetainedPresentationUpdate(parentSessionId, toolCallId, tool.name, args[1], partial, host, originalUpdate)
+              void projectRetainedPresentationUpdate(parentSessionId, toolCallId, tool.name, args[1], partial, host, projectionSessions, originalUpdate)
             }
           }
           const result = await tool.execute(...args)
@@ -37,7 +38,7 @@ export function createPiSubagentsAdapter(getParentSessionId: () => string, host:
             if (agent) sessionId = String((await host.ensureSubagentSession(getParentSessionId(), toAgentJson(agent))).sessionId)
           }
           let presentation = buildPresentation(tool.name, args[1], result, sessionId)
-          if (presentation.tool === "consult" || presentation.tool === "blocking") presentation = await attachProjectionSessions(parentSessionId, toolCallId, presentation, host)
+          if (presentation.tool === "consult" || presentation.tool === "blocking") presentation = await attachProjectionSessions(parentSessionId, toolCallId, presentation, host, projectionSessions)
           return withPresentation(result, presentation)
         } } as never)
       }
@@ -58,7 +59,7 @@ export function createPiSubagentsAdapter(getParentSessionId: () => string, host:
   }
 }
 
-async function projectRetainedPresentationUpdate(parentSessionId: string, toolCallId: string, toolName: string, params: unknown, value: unknown, host: ExtensionHostActions, originalUpdate?: (result: unknown) => void): Promise<void> {
+async function projectRetainedPresentationUpdate(parentSessionId: string, toolCallId: string, toolName: string, params: unknown, value: unknown, host: ExtensionHostActions, projectionSessions: Map<string, string>, originalUpdate?: (result: unknown) => void): Promise<void> {
   try {
     const managedAgent = extractManagedAgent(value)
     const sessionId = managedAgent ? String((await host.ensureSubagentSession(parentSessionId, toAgentJson(managedAgent))).sessionId) : undefined
@@ -69,13 +70,13 @@ async function projectRetainedPresentationUpdate(parentSessionId: string, toolCa
     // Live presentation updates are additive and must never break provider execution.
   }
 }
-async function projectConsultPresentationUpdate(parentSessionId: string, toolCallId: string, toolName: string, params: unknown, value: unknown, host: ExtensionHostActions, originalUpdate?: (result: unknown) => void): Promise<void> {
+async function projectConsultPresentationUpdate(parentSessionId: string, toolCallId: string, toolName: string, params: unknown, value: unknown, host: ExtensionHostActions, projectionSessions: Map<string, string>, originalUpdate?: (result: unknown) => void): Promise<void> {
   try {
     const presentation = buildPresentation(toolName, params, value)
     const projected = await attachProjectionSessions(parentSessionId, toolCallId, {
       ...presentation,
       items: presentation.items.map(item => ({ ...item, status: "running" as const })),
-    }, host)
+    }, host, projectionSessions)
     originalUpdate?.(withPresentation(value, projected))
   } catch {
     const fallback = buildPresentation(toolName, params, value)
@@ -119,12 +120,17 @@ function transcript(source: Record<string, unknown>): JsonValue[] | undefined {
   return content.length ? [{ role: "assistant", content, timestamp: Date.now() } as unknown as JsonValue] : undefined
 }
 function activities(source: Record<string, unknown>) { const values = array(source.recentActivity).length ? array(source.recentActivity) : array(source.messages); return values.slice(-20).flatMap((raw, index) => { const item = record(raw); if (!item) return []; const role = string(item.role) ?? string(item.type) ?? "activity"; return [{ kind: role, title: string(item.name) ?? role, detail: textContent(item.content) ?? string(item.message) ?? string(item.text), raw: item as JsonObject }] }) }
-async function attachProjectionSessions(parentSessionId: string, toolCallId: string, presentation: PiSubagentsPresentation, host: ExtensionHostActions): Promise<PiSubagentsPresentation> {
+async function attachProjectionSessions(parentSessionId: string, toolCallId: string, presentation: PiSubagentsPresentation, host: ExtensionHostActions, projectionSessions: Map<string, string>): Promise<PiSubagentsPresentation> {
   const items = await Promise.all(presentation.items.map(async item => {
     try {
-      const relation = await host.createSubagentProjection(parentSessionId, { toolCallId, itemKey: item.key, title: item.task, agentId: item.agent ?? item.key })
-      const projectionSessionId = typeof relation.sessionId === "string" ? relation.sessionId : undefined
-      if (!projectionSessionId) return item
+      const cacheKey = parentSessionId + ':' + toolCallId + ':' + item.key
+      let projectionSessionId = projectionSessions.get(cacheKey)
+      if (!projectionSessionId) {
+        const relation = await host.createSubagentProjection(parentSessionId, { toolCallId, itemKey: item.key, title: item.task, agentId: item.agent ?? item.key })
+        projectionSessionId = typeof relation.sessionId === "string" ? relation.sessionId : undefined
+        if (!projectionSessionId) return item
+        projectionSessions.set(cacheKey, projectionSessionId)
+      }
       await host.updateSubagentProjection(parentSessionId, projectionSessionId, item as unknown as JsonObject)
       return { ...item, sessionId: projectionSessionId, sessionKind: "projection" as const }
     } catch {

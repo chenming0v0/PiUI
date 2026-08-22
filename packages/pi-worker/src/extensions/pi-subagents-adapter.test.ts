@@ -154,3 +154,24 @@ test('adapter streams retained spawn partial updates with a running exact sessio
   assert.equal(updates[0]?.status, 'running')
   assert.equal(finalItem.sessionId, 'retained-live')
 })
+
+test('adapter reuses one projection session across partial and final consult updates', async () => {
+  let registered: { execute: (...args: unknown[]) => Promise<unknown> } | undefined
+  let createCount = 0
+  const host = hostStub({
+    createSubagentProjection: async () => ({ sessionId: `projection-${++createCount}` }),
+  })
+  const extension = createPiSubagentsAdapter(() => 'parent', host, ((pi: { registerTool(tool: unknown): void }) => {
+    pi.registerTool({
+      name: 'subagent_consult',
+      execute: async (_id: unknown, _params: unknown, _signal: unknown, onUpdate: (value: unknown) => void) => {
+        onUpdate({ details: { agent: 'explorer', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'working' }] }] } })
+        return { content: [{ type: 'text', text: 'done' }], details: { agent: 'explorer', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'done' }] }] } }
+      },
+    })
+  }) as never)
+  extension({ registerTool: (tool: unknown) => { registered = tool as typeof registered } } as never)
+  const result = await registered!.execute('call-1', { agent: 'explorer', task: 'Inspect' }, undefined, () => undefined) as { details: { piuiPresentation: { items: Array<{ sessionId?: string }> } } }
+  assert.equal(createCount, 1)
+  assert.equal(result.details.piuiPresentation.items[0]?.sessionId, 'projection-1')
+})

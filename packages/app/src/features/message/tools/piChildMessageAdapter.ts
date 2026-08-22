@@ -14,12 +14,13 @@ const EMPTY_USAGE = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write
 export function adaptPiChildMessages(sessionId: string, branch: PiBranchPage | null): Message[] {
   if (!branch) return []
   const results = new Map<string, ToolResultMessage>()
-  for (const entry of branch.items) {
+  const items = selectLatestProjectionSnapshots(branch.items)
+  for (const entry of items) {
     if (entry.type === 'message' && entry.message.role === 'toolResult') results.set(entry.message.toolCallId, entry.message)
   }
 
   const messages: Message[] = []
-  for (const entry of branch.items) {
+  for (const entry of items) {
     if (entry.type === 'message') {
       if (entry.message.role === 'user') messages.push(adaptUserMessage(sessionId, entry.id, entry.message))
       else if (entry.message.role === 'assistant') messages.push(adaptAssistantMessage(sessionId, entry.id, entry.message, results, false))
@@ -59,15 +60,7 @@ function adaptProjectionValue(sessionId: string, entryId: string, value: unknown
   const data = record(value)
   if (!data) return []
 
-  const rawMessages = [
-    ...array(data.messages),
-    ...array(data.childMessages),
-    ...array(data.transcript),
-    ...array(data.activity).flatMap(item => {
-      const raw = record(item)?.raw
-      return raw === undefined ? [] : [raw]
-    }),
-  ].filter(Boolean)
+  const rawMessages = projectionMessages(data)
   const results = new Map<string, ToolResultMessage>()
   for (const raw of rawMessages) {
     const item = record(raw)
@@ -184,4 +177,49 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function array(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
+}
+
+function projectionMessages(data: Record<string, unknown>): unknown[] {
+  for (const key of ['messages', 'childMessages', 'transcript']) {
+    const messages = array(data[key])
+    if (messages.length > 0) return messages
+  }
+  return array(data.activity).flatMap(item => {
+    const raw = record(item)?.raw
+    return raw === undefined ? [] : [raw]
+  })
+}
+
+function selectLatestProjectionSnapshots(items: PiBranchPage['items']): PiBranchPage['items'] {
+  const latest = new Map<string, PiBranchPage['items'][number]>()
+  const projectionData = (entry: PiBranchPage['items'][number]): Record<string, unknown> | undefined => {
+    if (entry.type === 'custom' && entry.customType === 'piui-subagent-projection') return record(entry.data)
+    if (entry.type === 'message' && entry.message.role === 'custom') {
+      const value = record(entry.message)
+      return value?.customType === 'piui-subagent-projection' ? record(value.data ?? value.details ?? value.content) : undefined
+    }
+    return undefined
+  }
+  const keyFor = (entry: PiBranchPage['items'][number]): string | undefined => {
+    const data = projectionData(entry)
+    if (!data) return undefined
+    return typeof data.parentSessionId === 'string' && typeof data.sourceToolCallId === 'string' && typeof data.sourceItemKey === 'string'
+      ? data.parentSessionId + ':' + data.sourceToolCallId + ':' + data.sourceItemKey
+      : undefined
+  }
+  const orderFor = (entry: PiBranchPage['items'][number]): string => {
+    const data = projectionData(entry)
+    const version = data?.projectionVersion ?? data?.version ?? data?.sequence ?? data?.revision
+    return typeof version === 'number' ? '0:' + String(version).padStart(20, '0') : '1:' + entry.timestamp + ':' + entry.id
+  }
+  for (const entry of items) {
+    const key = keyFor(entry)
+    if (!key) continue
+    const previous = latest.get(key)
+    if (!previous || orderFor(entry) >= orderFor(previous)) latest.set(key, entry)
+  }
+  return items.filter(entry => {
+    const key = keyFor(entry)
+    return !key || latest.get(key) === entry
+  })
 }

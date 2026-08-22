@@ -418,7 +418,7 @@ export class SessionHost {
       const relation = await this.findChildRelation(call.projectionSessionId)
       if (!relation || relation.kind !== "projection" || relation.parentSessionId !== call.sourceSessionId) throw Object.assign(new Error("projection relation not found"), { code: "SESSION_NOT_FOUND" })
       const projection = await this.ensureAttached(relation.sessionId)
-      await projection.worker.command("appendCustomEntry", { customType: "piui-subagent-projection", data: { source: "piui-projection", projection: true, parentSessionId: relation.parentSessionId, sourceToolCallId: relation.sourceToolCallId, sourceItemKey: relation.sourceItemKey, ...call.update } })
+      await projection.worker.command("appendCustomEntry", { customType: "piui-subagent-projection", data: { source: "piui-projection", projection: true, parentSessionId: relation.parentSessionId, sourceToolCallId: relation.sourceToolCallId, sourceItemKey: relation.sourceItemKey, projectionVersion: Date.now(), ...call.update } })
       const terminalProjectionStatus = typeof call.update.status === "string" && (call.update.status === "completed" || call.update.status === "error" || call.update.status === "interrupted") ? call.update.status : undefined
       if (projection.sessionFile && terminalProjectionStatus) { const settled = await this.childSessions.update(projection.sessionFile, relation.sessionId, { projectionStatus: terminalProjectionStatus, settledAt: new Date().toISOString() }); if (settled) this.childRelationBySession.set(settled.sessionId, settled) }
       this.hub.publish({ kind: "session", id: relation.sessionId }, "sessions.updated", { projection: call.update })
@@ -1072,6 +1072,7 @@ function parseHeaderCwd(line: string): string | undefined {
 
 function withAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return operation
+  void operation.catch(() => undefined)
   if (signal.aborted) return Promise.reject(abortError())
   return new Promise<T>((resolve, reject) => {
     let settled = false
