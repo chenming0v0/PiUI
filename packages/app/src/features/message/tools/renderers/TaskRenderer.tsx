@@ -111,14 +111,6 @@ export const TaskRenderer = memo(function TaskRenderer({ execution, partKey, onF
                 </div>
               )}
 
-              {/* 子会话内容 */}
-              {targetSessionId && (
-                <>
-                  {prompt && <hr className="border-border-200/30" />}
-                  <SubSessionView sessionId={targetSessionId} isParentRunning={isRunning} />
-                </>
-              )}
-
               {/* 完成时的输出 */}
               {isCompleted && resultOutput !== undefined && resultOutput !== '' && (
                 <ContentBlock
@@ -268,22 +260,6 @@ export const TaskHeader = memo(function TaskHeader({
       )}
     </div>
   )
-})
-
-// ============================================
-// Sub Session View
-// ============================================
-
-interface SubSessionViewProps {
-  sessionId: string
-  isParentRunning: boolean
-}
-
-const SubSessionView = memo(function SubSessionView(_props: SubSessionViewProps) {
-  const { t } = useTranslation('message')
-  // Sub-agent sessions have no Pi equivalent yet —
-  // task tools never appear in Pi timelines, so this view stays a placeholder.
-  return <div className="text-[length:var(--fs-sm)] text-text-500 italic py-2">{t('task.waitingForResponse')}</div>
 })
 
 // ============================================
