@@ -470,9 +470,10 @@ export class WorkerSession {
     this.sessionFile = identity.sessionFile
     this.cwd = identity.cwd
     this.hostCallHandler = async (call) => {
-      await this.hostCallHandlerImpl?.(call)
+      const result = await this.hostCallHandlerImpl?.(call)
       // replacementListeners 由 core.answerHostCall 在 commit 成功后统一触发
       // （dispatchReplacement），这里只做原始 hostCall 应答。
+      return result
     }
   }
 

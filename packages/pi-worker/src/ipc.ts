@@ -83,6 +83,8 @@ export type WorkerHostCall =
       agentId: string
       message: JsonObject
     }
+  | { type: "subagent.projection.create"; sourceSessionId: string; toolCallId: string; itemKey: string; cwd?: string; title?: string; agentId?: string }
+  | { type: "subagent.projection.update"; sourceSessionId: string; projectionSessionId: string; update: JsonObject }
   | { type: "subagent.abort"; sourceSessionId: string; agentId: string }
   | { type: "subagent.release"; sourceSessionId: string; agentId: string }
 

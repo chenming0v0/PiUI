@@ -32,7 +32,7 @@ const SERVER_GLOBAL_CAPABILITIES: PiCapability[] = [
     scope: "global",
     source: "piui-adapter",
     description: "Create an independent native Pi session with durable parent metadata",
-    paramsSchema: { type: "object", additionalProperties: false, required: ["parentSessionId", "agentId", "cwd"], properties: { parentSessionId: { type: "string" }, agentId: { type: "string" }, cwd: { type: "string" }, title: { type: "string" } } },
+    paramsSchema: { type: "object", additionalProperties: false, required: ["parentSessionId", "agentId", "cwd"], properties: { parentSessionId: { type: "string" }, agentId: { type: "string" }, taskPath: { type: "string" }, cwd: { type: "string" }, title: { type: "string" } } },
     queue: "immediate",
   },
   {
@@ -61,6 +61,14 @@ const SERVER_GLOBAL_CAPABILITIES: PiCapability[] = [
     paramsSchema: { type: "object", additionalProperties: false, required: ["childSessionId"], properties: { childSessionId: { type: "string" } } },
     queue: "immediate",
     idempotent: true,
+  },
+  {
+    name: "session.projection.create",
+    scope: "global",
+    source: "piui-adapter",
+    description: "Create a durable read-only PiUI projection session",
+    paramsSchema: { type: "object", additionalProperties: false, required: ["parentSessionId", "toolCallId", "itemKey", "cwd"], properties: { parentSessionId: { type: "string" }, toolCallId: { type: "string" }, itemKey: { type: "string" }, cwd: { type: "string" }, title: { type: "string" }, agentId: { type: "string" } } },
+    queue: "immediate",
   },
   {
     name: "session.child.close",
@@ -108,6 +116,7 @@ export class SessionHost {
   private readonly childSessions = new ChildSessionStore()
   private readonly childRelationBySession = new Map<string, ChildSessionRecord>()
   private readonly childCreateFlights = new Map<string, Promise<ChildSessionRecord>>()
+  private readonly projectionCreateFlights = new Map<string, Promise<ChildSessionRecord>>()
   private readonly closingSessions = new Set<string>()
   private readonly runtimeReaper: NodeJS.Timeout
   readonly executor: SessionExecutor
@@ -259,9 +268,38 @@ export class SessionHost {
     })
   }
 
+  createProjectionSession(input: { parentSessionId: string; toolCallId: string; itemKey: string; cwd?: string; title?: string; agentId?: string }, signal?: AbortSignal): Promise<ChildSessionRecord> {
+    const key = `${input.parentSessionId}:${input.toolCallId}:${input.itemKey}`
+    const existing = this.projectionCreateFlights.get(key)
+    if (existing) return existing
+    const flight = this.createProjectionSessionOnce(input, signal)
+    this.projectionCreateFlights.set(key, flight)
+    void flight.finally(() => {
+      if (this.projectionCreateFlights.get(key) === flight) this.projectionCreateFlights.delete(key)
+    }).catch(() => undefined)
+    return flight
+  }
+
+  private async createProjectionSessionOnce(input: { parentSessionId: string; toolCallId: string; itemKey: string; cwd?: string; title?: string; agentId?: string }, signal?: AbortSignal): Promise<ChildSessionRecord> {
+    const parent = await this.ensureAttached(input.parentSessionId, signal)
+    if (!parent.sessionFile || (input.cwd && pathKey(parent.cwd) !== pathKey(input.cwd))) throw Object.assign(new Error("projection cwd must match parent"), { code: "FORBIDDEN" })
+    const existing = (await this.childSessions.list(parent.sessionFile)).find(item => item.kind === "projection" && item.sourceToolCallId === input.toolCallId && item.sourceItemKey === input.itemKey && !item.closedAt)
+    if (existing) return existing
+    const opened = await this.openSession(parent.cwd, undefined, signal)
+    const childSessionId = String(opened.sessionId)
+    const child = this.requireAttached(childSessionId)
+    if (!child.sessionFile) throw Object.assign(new Error("projection session has no durable session file"), { code: "SESSION_CONFLICT" })
+    if (input.title) await child.worker.command("setSessionName", { name: `[projection] ${input.title}` }, signal)
+    const record = await this.childSessions.add(parent.sessionFile, { kind: "projection", capabilities: { prompt: false, steer: false, followUp: false, abort: true, close: true }, sourceToolCallId: input.toolCallId, sourceItemKey: input.itemKey, agentId: input.agentId ?? input.itemKey, sessionId: childSessionId, sessionFile: child.sessionFile, parentSessionId: input.parentSessionId, rootSessionId: input.parentSessionId, cwd: child.cwd, title: input.title })
+    this.childRelationBySession.set(record.sessionId, record)
+    this.hub.publish({ kind: "server", id: "server" }, "sessions.updated", { child: record })
+    return record
+  }
+
   createChildSession(input: {
     parentSessionId: string
     agentId: string
+    taskPath?: string
     cwd: string
     title?: string
   }, signal?: AbortSignal): Promise<ChildSessionRecord> {
@@ -279,6 +317,7 @@ export class SessionHost {
   private async createChildSessionOnce(input: {
     parentSessionId: string
     agentId: string
+    taskPath?: string
     cwd: string
     title?: string
   }, signal?: AbortSignal): Promise<ChildSessionRecord> {
@@ -288,7 +327,8 @@ export class SessionHost {
       throw Object.assign(new Error("child cwd must match its parent session cwd"), { code: "FORBIDDEN" })
     }
     const existing = (await this.childSessions.list(parent.sessionFile)).find(item =>
-      item.agentId === input.agentId && !item.closedAt)
+      item.parentSessionId === input.parentSessionId && !item.closedAt &&
+      (item.agentId === input.agentId || Boolean(input.taskPath && item.taskPath === input.taskPath)))
     if (existing) {
       await this.openSession(parent.cwd, existing.sessionFile, signal)
       this.childRelationBySession.set(existing.sessionId, existing)
@@ -306,6 +346,7 @@ export class SessionHost {
     if (input.title) await child.worker.command("setSessionName", { name: input.title }, signal)
     const record = await this.childSessions.add(parent.sessionFile, {
       agentId: input.agentId,
+      taskPath: input.taskPath,
       sessionId: childSessionId,
       sessionFile: child.sessionFile,
       parentSessionId: input.parentSessionId,
@@ -350,24 +391,39 @@ export class SessionHost {
     if (relation) this.childRelationBySession.set(childSessionId, relation)
     return relation
   }
-  private ensureSubagentChild(sourceSessionId: string, agent: JsonObject): Promise<ChildSessionRecord> {
+  private async ensureSubagentChild(sourceSessionId: string, agent: JsonObject): Promise<ChildSessionRecord> {
     const agentId = typeof agent.id === "string" ? agent.id : undefined
-    const cwd = typeof agent.cwd === "string" ? agent.cwd : undefined
+    const requestedCwd = typeof agent.cwd === "string" ? agent.cwd : undefined
     const agentName = typeof agent.agent === "string" ? agent.agent : "subagent"
     const taskName = typeof agent.taskName === "string" ? agent.taskName : undefined
-    if (!agentId || !cwd) {
+    const taskPath = typeof agent.taskPath === "string" ? agent.taskPath : undefined
+    if (!agentId || !requestedCwd) {
       throw Object.assign(new Error("Subagent identity is incomplete"), { code: "INVALID_REQUEST" })
     }
+    const parent = await this.ensureAttached(sourceSessionId)
     return this.createChildSession({
       parentSessionId: sourceSessionId,
       agentId,
-      cwd,
+      taskPath,
+      cwd: parent.cwd,
       title: taskName ?? agentName,
     })
   }
 
   private async handleSubagentHostCall(call: SubagentHostCall): Promise<JsonValue> {
-    if (call.type === "subagent.ensure") {
+    if (call.type === "subagent.projection.create") {
+      return this.createProjectionSession({ parentSessionId: call.sourceSessionId, toolCallId: call.toolCallId, itemKey: call.itemKey, cwd: call.cwd, title: call.title, agentId: call.agentId }) as unknown as JsonObject
+    }
+    if (call.type === "subagent.projection.update") {
+      const relation = await this.findChildRelation(call.projectionSessionId)
+      if (!relation || relation.kind !== "projection" || relation.parentSessionId !== call.sourceSessionId) throw Object.assign(new Error("projection relation not found"), { code: "SESSION_NOT_FOUND" })
+      const projection = await this.ensureAttached(relation.sessionId)
+      await projection.worker.command("appendCustomEntry", { customType: "piui-subagent-projection", data: { source: "piui-projection", projection: true, parentSessionId: relation.parentSessionId, sourceToolCallId: relation.sourceToolCallId, sourceItemKey: relation.sourceItemKey, ...call.update } })
+      const terminalProjectionStatus = typeof call.update.status === "string" && (call.update.status === "completed" || call.update.status === "error" || call.update.status === "interrupted") ? call.update.status : undefined
+      if (projection.sessionFile && terminalProjectionStatus) { const settled = await this.childSessions.update(projection.sessionFile, relation.sessionId, { projectionStatus: terminalProjectionStatus, settledAt: new Date().toISOString() }); if (settled) this.childRelationBySession.set(settled.sessionId, settled) }
+      this.hub.publish({ kind: "session", id: relation.sessionId }, "sessions.updated", { projection: call.update })
+      return { updated: true, sessionId: relation.sessionId }
+    }    if (call.type === "subagent.ensure") {
       return this.ensureSubagentChild(call.sourceSessionId, call.agent) as unknown as JsonObject
     }
     if (call.type === "subagent.runTurn") {
@@ -395,7 +451,7 @@ export class SessionHost {
       }
     }
     if (call.type === "subagent.deliverMessage") {
-      const child = (await this.listChildSessions(call.sourceSessionId)).find(item => item.agentId === call.agentId)
+      const child = (await this.listChildSessions(call.sourceSessionId)).find(item => item.agentId === call.agentId || item.taskPath === call.agentId)
       if (!child || typeof call.message.content !== "string") return false
       const state = await this.sessionQuery(child.sessionId, "state.get")
       if (!isJsonObject(state) || state.isStreaming !== true) return false
@@ -403,13 +459,13 @@ export class SessionHost {
       return true
     }
     if (call.type === "subagent.abort") {
-      const child = (await this.listChildSessions(call.sourceSessionId)).find(item => item.agentId === call.agentId)
+      const child = (await this.listChildSessions(call.sourceSessionId)).find(item => item.agentId === call.agentId || item.taskPath === call.agentId)
       if (child) await this.sessionQuery(child.sessionId, "abort")
       return { aborted: Boolean(child) }
     }
     if (call.type === "subagent.release") {
       const children = await this.listChildSessions(call.sourceSessionId)
-      const child = children.find(item => item.agentId === call.agentId)
+      const child = children.find(item => item.agentId === call.agentId || item.taskPath === call.agentId)
       if (child) await this.closeChildSession(child.sessionId)
       return { released: Boolean(child) }
     }
@@ -426,7 +482,13 @@ export class SessionHost {
         const abortPromise = session.worker.command("abort").catch(() => undefined)
         if (session.sessionFile) {
           const descendants = (await this.childSessions.list(session.sessionFile)).filter(item => !item.closedAt && item.parentSessionId === sessionId)
-          for (const child of descendants) await this.closeChildSession(child.sessionId).catch(() => undefined)
+          for (const child of descendants) {
+            if (child.kind === "projection") {
+              await this.closeSession(child.sessionId).catch(() => undefined)
+            } else {
+              await this.closeChildSession(child.sessionId).catch(() => undefined)
+            }
+          }
         }
         await abortPromise
       },
@@ -440,6 +502,20 @@ export class SessionHost {
         })
       },
     }).finally(() => this.closingSessions.delete(sessionId))
+  }
+
+  private async markCrashedProjectionInterrupted(session: AttachedSession): Promise<void> {
+    const relation = await this.findChildRelation(session.sessionId)
+    if (relation?.kind !== "projection" || relation.projectionStatus !== "running" || !session.sessionFile) return
+    const interrupted = await this.childSessions.update(session.sessionFile, session.sessionId, {
+      projectionStatus: "interrupted",
+      settledAt: new Date().toISOString(),
+    })
+    if (!interrupted) return
+    this.childRelationBySession.set(interrupted.sessionId, interrupted)
+    this.hub.publish({ kind: "session", id: session.sessionId }, "sessions.updated", {
+      projection: { status: "interrupted", unavailable: true },
+    })
   }
 
   getAttached(sessionId: string): AttachedSession | undefined {
@@ -583,10 +659,17 @@ export class SessionHost {
   async executeGlobalCommand(type: string, params?: JsonObject, options: { signal?: AbortSignal } = {}): Promise<JsonValue | undefined> {
     const serverCapability = SERVER_GLOBAL_CAPABILITIES.find(item => item.name === type)
     if (serverCapability) validateParams(serverCapability.paramsSchema, params ?? {})
+    if (type === "session.projection.create") {
+      return this.createProjectionSession({ parentSessionId: String(params!.parentSessionId), toolCallId: String(params!.toolCallId), itemKey: String(params!.itemKey), cwd: String(params!.cwd), title: typeof params!.title === "string" ? params!.title : undefined, agentId: typeof params!.agentId === "string" ? params!.agentId : undefined }, options.signal) as unknown as JsonObject
+    }
+    if (type === "session.projection.get") {
+      return (await this.findChildRelation(String(params!.projectionSessionId)) ?? null) as JsonValue
+    }
     if (type === "session.child.create") {
       return this.createChildSession({
         parentSessionId: String(params!.parentSessionId),
         agentId: String(params!.agentId),
+        taskPath: typeof params!.taskPath === "string" ? params!.taskPath : undefined,
         cwd: String(params!.cwd),
         title: typeof params!.title === "string" ? params!.title : undefined,
       }, options.signal) as unknown as JsonObject
@@ -637,9 +720,33 @@ export class SessionHost {
   }
 
   executeSessionCommand(sessionId: string, type: string, params?: JsonObject, id?: string, options: { signal?: AbortSignal } = {}): JsonValue | SubmittedCommand | Promise<JsonValue | SubmittedCommand | undefined> {
-    if (type === "session.close") {
-      return withAbort(this.closeSession(sessionId), options.signal).then(() => ({ ok: true }))
+    const allowed = this.assertProjectionCommandAllowed(sessionId, type)
+    if (type === "abort") return allowed.then(() => this.abortProjectionSource(sessionId, options.signal))
+    if (type === "session.close") return allowed.then(() => withAbort(this.closeSession(sessionId), options.signal)).then(() => ({ ok: true }))
+    return allowed.then(() => this.executeAllowedSessionCommand(sessionId, type, params, id, options))
+  }
+
+  private async abortProjectionSource(sessionId: string, signal?: AbortSignal): Promise<JsonValue | SubmittedCommand | undefined> {
+    const relation = await this.findChildRelation(sessionId)
+    if (relation?.kind !== "projection") {
+      return this.executeAllowedSessionCommand(sessionId, "abort", undefined, undefined, { signal })
     }
+    const parent = await this.ensureAttached(relation.parentSessionId, signal)
+    await parent.worker.command("abort", undefined, signal)
+    if (parent.sessionFile) {
+      const interrupted = await this.childSessions.update(parent.sessionFile, relation.sessionId, {
+        projectionStatus: "interrupted",
+        settledAt: new Date().toISOString(),
+      })
+      if (interrupted) this.childRelationBySession.set(interrupted.sessionId, interrupted)
+    }
+    this.hub.publish({ kind: "session", id: relation.sessionId }, "sessions.updated", {
+      projection: { status: "interrupted", sourceToolCallId: relation.sourceToolCallId },
+    })
+    return { ok: true, forwardedToSessionId: relation.parentSessionId }
+  }
+
+  private executeAllowedSessionCommand(sessionId: string, type: string, params?: JsonObject, id?: string, options: { signal?: AbortSignal } = {}): JsonValue | SubmittedCommand | Promise<JsonValue | SubmittedCommand | undefined> {
     const capability = this.getSessionCapability(type)
     if (!capability) return this.dispatchExtensionCommand(sessionId, type, params, id, options)
     validateParams(capability.paramsSchema, params ?? {})
@@ -647,6 +754,12 @@ export class SessionHost {
     return this.submitSessionCommand(sessionId, { id: id ?? randomUUID(), type, params })
   }
 
+  private async assertProjectionCommandAllowed(sessionId: string, type: string): Promise<void> {
+    const relation = await this.findChildRelation(sessionId)
+    if (relation?.kind !== "projection") return
+    const allowed = new Set(["abort", "session.close", "state.get", "entries.get", "branch.get", "tree.get", "attachment.get", "exportHtml", "exportJsonl"])
+    if (!allowed.has(type)) throw Object.assign(new Error(`projection session is read-only: ${type}`), { code: "FORBIDDEN" })
+  }
   /**
    * 静态命令表未命中：对照该会话 Pi 运行时自己的注册表（loader.getExtensions
    * 的结果）原生路由扩展命令/工具——PiUI 不做第二份镜像。注册过才提交执行；

@@ -75,3 +75,17 @@ async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
 }
+
+test("WorkerSession returns host-call handler data to the worker", async () => {
+  const host = WorkerSession.createHost(new URL("./worker-client-fixture.mjs", import.meta.url), {
+    env: { PIUI_FIXTURE_MODE: "host-call" },
+    execArgv: ["--import", "tsx"],
+  })
+  const session = await host.open(".")
+  session.setHostCallHandler(async () => ({ sessionId: "projection-session" }))
+  try {
+    assert.deepEqual(await session.command("state.get"), { sessionId: "projection-session" })
+  } finally {
+    await host.dispose()
+  }
+})

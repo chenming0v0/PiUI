@@ -18,7 +18,7 @@ export interface RuntimeSupervisorOptions {
   leases?: RuntimeLeaseManager
 }
 
-export type SubagentHostCall = Extract<WorkerHostCall, { type: "subagent.ensure" | "subagent.runTurn" | "subagent.deliverMessage" | "subagent.abort" | "subagent.release" }>
+export type SubagentHostCall = Extract<WorkerHostCall, { type: "subagent.ensure" | "subagent.runTurn" | "subagent.deliverMessage" | "subagent.projection.create" | "subagent.projection.update" | "subagent.abort" | "subagent.release" }>
 
 export interface RuntimeLeaseManager {
   acquire(sessionFile: string, sessionId?: string): Promise<SessionLease>

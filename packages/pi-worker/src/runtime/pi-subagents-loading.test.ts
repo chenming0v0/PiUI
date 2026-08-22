@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { loadPiSdk } from '../sdk-host.ts'
-import { RealPiSession, type ExtensionHostActions } from './real-session.ts'
+import { preferPiUiSubagentsAdapter, RealPiSession, type ExtensionHostActions } from './real-session.ts'
 
 await loadPiSdk()
 
@@ -22,6 +22,23 @@ test('loads the real pi-subagents extension and exposes stateful tools', async (
     session = await RealPiSession.open(cwd, undefined, { agentDir, hostActions: host })
     await session.initializeExtensions()
     const registry = session.getRegistry()
-    assert.ok(registry.tools.some(tool => tool.name === 'subagent_spawn'))
+    const names = new Set(registry.tools.map(tool => tool.name))
+    for (const name of ['subagent_spawn', 'subagent_send', 'subagent_consult', 'subagent', 'subagent_manage', 'subagent_mailbox', 'subagent_inspect']) assert.ok(names.has(name), name)
   } finally { await session?.dispose(); rmSync(root, { recursive: true, force: true }) }
+})
+
+
+test('prefers the PiUI adapter over a user-installed pi-subagents extension', () => {
+  const runtime = {} as never
+  const extension = (path: string, source: string) => ({ path, sourceInfo: { source }, tools: new Map(), commands: new Map(), handlers: new Map() }) as never
+  const result = preferPiUiSubagentsAdapter({
+    runtime,
+    errors: [],
+    extensions: [
+      extension('C:\\agent\\node_modules\\@narumitw\\pi-subagents\\dist\\index.ts', 'npm:@narumitw/pi-subagents'),
+      extension('other-user-extension', 'npm:other-extension'),
+      extension('<inline:1>', 'inline'),
+    ],
+  })
+  assert.deepEqual(result.extensions.map(item => item.path), ['other-user-extension', '<inline:1>'])
 })

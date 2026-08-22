@@ -92,6 +92,10 @@ const hostActions: ExtensionHostActions = {
     callHost({ type: "subagent.ensure", sourceSessionId, agent }).then(value => value as JsonObject),
   runSubagentTurn: (sourceSessionId, agent, task) =>
     callHost({ type: "subagent.runTurn", sourceSessionId, agent, task }).then(value => value as JsonObject),
+  createSubagentProjection: (sourceSessionId, input) =>
+    callHost({ type: "subagent.projection.create", sourceSessionId, toolCallId: String(input.toolCallId), itemKey: String(input.itemKey), cwd: typeof input.cwd === "string" ? input.cwd : undefined, title: typeof input.title === "string" ? input.title : undefined, agentId: typeof input.agentId === "string" ? input.agentId : undefined }).then(value => value as JsonObject),
+  updateSubagentProjection: (sourceSessionId, projectionSessionId, update) =>
+    callHost({ type: "subagent.projection.update", sourceSessionId, projectionSessionId, update }).then(() => undefined),
   deliverSubagentMessage: (sourceSessionId, agentId, message) =>
     callHost({ type: "subagent.deliverMessage", sourceSessionId, agentId, message }).then(value => value === true),
   abortSubagent: (sourceSessionId, agentId) =>

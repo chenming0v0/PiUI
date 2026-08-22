@@ -39,6 +39,8 @@ export interface ExtensionHostActions {
   requestShutdown(sessionId: string): void
   ensureSubagentSession(sourceSessionId: string, agent: JsonObject): Promise<JsonObject>
   runSubagentTurn(sourceSessionId: string, agent: JsonObject, task: string): Promise<JsonObject>
+  createSubagentProjection(sourceSessionId: string, input: JsonObject): Promise<JsonObject>
+  updateSubagentProjection(sourceSessionId: string, projectionSessionId: string, update: JsonObject): Promise<void>
   deliverSubagentMessage(sourceSessionId: string, agentId: string, message: JsonObject): Promise<boolean>
   abortSubagent(sourceSessionId: string, agentId: string): Promise<void>
   releaseSubagent(sourceSessionId: string, agentId: string): Promise<void>
@@ -193,6 +195,13 @@ export function verifySdkSessionContract(runtime: AgentSessionRuntime, version =
   verifiedSessionContractSdkVersion = version
 }
 
+export function preferPiUiSubagentsAdapter(base: LoadExtensionsResult): LoadExtensionsResult {
+  return {
+    ...base,
+    extensions: base.extensions.filter(extension => !/[\\/]@narumitw[\\/]pi-subagents[\\/]/.test(extension.path)),
+  }
+}
+
 const createDefaultRuntime = (modelRuntime?: ModelRuntime, hostActions?: ExtensionHostActions): CreateAgentSessionRuntimeFactory =>
   async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     const {
@@ -214,6 +223,7 @@ const createDefaultRuntime = (modelRuntime?: ModelRuntime, hostActions?: Extensi
           () => sessionManager.getSessionId(),
           hostActions,
         )],
+        extensionsOverride: preferPiUiSubagentsAdapter,
       } : undefined,
       resourceLoaderReloadOptions: {
         resolveProjectTrust: async ({ extensionsResult }) => resolveProjectTrustFromExtensions(

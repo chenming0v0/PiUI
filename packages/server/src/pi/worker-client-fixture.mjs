@@ -46,6 +46,24 @@ if (mode === "silent" || mode === "wrong-protocol") {
         process.exit(1)
       }
     })
+  } else if (mode === "host-call") {
+    let pendingRequestId
+    process.on("message", message => {
+      if (!message || typeof message !== "object") return
+      if (message.kind === "request" && message.command?.type === "session.open") {
+        send({ kind: "response", id: message.id, generation, ok: true, data: { sessionId: "fixture-session" } })
+        return
+      }
+      if (message.kind === "request") {
+        pendingRequestId = message.id
+        send({ kind: "hostCall", id: "fixture-host-call", generation, call: { type: "subagent.ensure", sourceSessionId: "fixture-session", agent: {} } })
+        return
+      }
+      if (message.kind === "hostReply" && pendingRequestId) {
+        send({ kind: "response", id: pendingRequestId, generation, ok: true, data: message.data })
+        pendingRequestId = undefined
+      }
+    })
   } else {
     process.on("message", message => {
       if (!message || typeof message !== "object" || message.kind !== "request") return

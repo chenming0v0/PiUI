@@ -392,6 +392,31 @@ test("SessionHost reaps an idle runtime without prewarming", async () => {
   }
 })
 
+test("SessionHost reuses one retained child by canonical taskPath after agent identity changes", async () => {
+  const root = join(tmpdir(), `piui-child-task-path-${randomUUID()}`)
+  const parentFile = join(root, "parent.jsonl")
+  const childFile = join(root, "child.jsonl")
+  mkdirSync(root, { recursive: true })
+  writeFileSync(parentFile, '{"type":"session","version":1,"id":"root","cwd":"' + root.replaceAll("\\", "\\\\") + '"}\n')
+  let childOpens = 0
+  const worker = (id: string, file: string) => ({
+    command: async (type: string) => type === "state.get" ? { sessionId: id } : {},
+    getSessionId: () => id, getSessionFile: () => file, getCwd: () => root,
+    updateSessionIdentity: () => {}, onEvent: () => () => {}, onCrash: () => () => {}, onClose: () => () => {}, dispose: async () => {},
+  }) as unknown as WorkerSession
+  const supervisor = { onEvent: () => () => {}, open: async (_cwd: string, file?: string) => file
+    ? worker(file === parentFile ? "root" : "child", file)
+    : worker(`child-${++childOpens}`, childFile) } as unknown as RuntimeSupervisor
+  const host = new SessionHost(supervisor, new EventHub())
+  try {
+    await host.openSession(root, parentFile)
+    const first = await host.createChildSession({ parentSessionId: "root", agentId: "agent-old", taskPath: "/worker/fix", cwd: root })
+    const second = await host.createChildSession({ parentSessionId: "root", agentId: "agent-new", taskPath: "/worker/fix", cwd: root })
+    assert.equal(second.sessionId, first.sessionId)
+    assert.equal((await host.listChildSessions("root")).length, 1)
+    assert.equal((await host.listChildSessions("root"))[0]?.taskPath, "/worker/fix")
+  } finally { host.dispose(); rmSync(root, { recursive: true, force: true }) }
+})
 test("SessionHost closes root children and marks relations closed", async () => {
   const root = join(tmpdir(), `piui-child-recovery-${randomUUID()}`)
   const parentFile = join(root, "parent.jsonl")
@@ -420,6 +445,40 @@ test("SessionHost closes root children and marks relations closed", async () => 
     assert.deepEqual(disposed.sort(), ["child", "root"])
     const relations = JSON.parse(readFileSync(join(root, ".piui-child-sessions.json"), "utf8")) as Array<{ sessionId: string; closedAt?: string }>
     assert.equal(typeof relations.find(item => item.sessionId === "child")?.closedAt, "string")
+  } finally { host.dispose(); rmSync(root, { recursive: true, force: true }) }
+})
+test("SessionHost preserves projection history when the parent runtime closes", async () => {
+  const root = join(tmpdir(), "piui-projection-recovery-" + randomUUID())
+  const parentFile = join(root, "parent.jsonl")
+  const projectionFile = join(root, "projection.jsonl")
+  mkdirSync(root, { recursive: true })
+  writeFileSync(parentFile, '{"type":"session","version":1,"id":"root"}\n')
+  const disposed: string[] = []
+  const worker = (id: string, file: string) => ({
+    command: async () => ({}),
+    getSessionId: () => id, getSessionFile: () => file, getCwd: () => root,
+    updateSessionIdentity: () => {}, onEvent: () => () => {}, onCrash: () => () => {}, onClose: () => () => {},
+    dispose: async () => { disposed.push(id) },
+  }) as unknown as WorkerSession
+  const supervisor = {
+    onEvent: () => () => {},
+    open: async (_cwd: string, file?: string) => file === parentFile
+      ? worker("root", parentFile)
+      : worker("projection", projectionFile),
+  } as unknown as RuntimeSupervisor
+  const host = new SessionHost(supervisor, new EventHub())
+  try {
+    await host.openSession(root, parentFile)
+    const projection = await host.createProjectionSession({ parentSessionId: "root", toolCallId: "call-history", itemKey: "consult", title: "Consult" })
+    await host.closeSession("root")
+    assert.deepEqual(disposed.sort(), ["projection", "root"])
+    const stored = JSON.parse(readFileSync(join(root, ".piui-child-sessions.json"), "utf8")) as Array<{ sessionId: string; kind?: string; closedAt?: string }>
+    const storedProjection = stored.find(item => item.sessionId === projection.sessionId)
+    assert.equal(storedProjection?.kind, "projection")
+    assert.equal(storedProjection?.closedAt, undefined)
+    await host.openSession(root, parentFile)
+    const restored = await host.listChildSessions("root")
+    assert.equal(restored.some(item => item.sessionId === projection.sessionId && item.kind === "projection"), true)
   } finally { host.dispose(); rmSync(root, { recursive: true, force: true }) }
 })
 test("SessionHost rebinds a retained child runtime after host restart", async () => {
@@ -451,4 +510,43 @@ test("SessionHost rebinds a retained child runtime after host restart", async ()
     assert.equal(second.getAttached("child")?.sessionFile, childFile)
     assert.ok(opened.includes(childFile))
   } finally { second.dispose(); rmSync(root, { recursive: true, force: true }) }
+})
+test("SessionHost persists read-only projections, reuses their source key, and rejects prompt", async () => {
+  const root = join(tmpdir(), `piui-projection-${randomUUID()}`)
+  const parentFile = join(root, "parent.jsonl")
+  const projectionFile = join(root, "projection.jsonl")
+  mkdirSync(root, { recursive: true })
+  writeFileSync(parentFile, '{"type":"session","version":1,"id":"root"}\n')
+  const commands: Array<{ id: string; type: string; params?: unknown }> = []
+  let hostHandler: ((call: any) => Promise<unknown>) | undefined
+  const worker = (id: string, file: string) => ({
+    command: async (type: string, params?: unknown) => { commands.push({ id, type, params }); return {} },
+    getSessionId: () => id, getSessionFile: () => file, getCwd: () => root,
+    updateSessionIdentity: () => {}, onEvent: () => () => {}, onCrash: () => () => {}, onClose: () => () => {}, dispose: async () => {},
+  }) as unknown as WorkerSession
+  const supervisor = {
+    onEvent: () => () => {},
+    setSubagentHostHandler: (handler: (call: any) => Promise<unknown>) => { hostHandler = handler },
+    open: async (_cwd: string, file?: string) => file === parentFile ? worker("root", parentFile) : worker("projection", projectionFile),
+  } as unknown as RuntimeSupervisor
+  const host = new SessionHost(supervisor, new EventHub())
+  try {
+    await host.openSession(root, parentFile)
+    const [first, second] = await Promise.all([
+      host.createProjectionSession({ parentSessionId: "root", toolCallId: "call-1", itemKey: "reviewer", title: "Review" }),
+      host.createProjectionSession({ parentSessionId: "root", toolCallId: "call-1", itemKey: "reviewer", title: "Review" }),
+    ])
+    assert.equal(first.sessionId, second.sessionId)
+    assert.equal(first.kind, "projection")
+    assert.equal(first.capabilities?.prompt, false)
+    await hostHandler!({ type: "subagent.projection.update", sourceSessionId: "root", projectionSessionId: first.sessionId, update: { status: "completed", result: "ok" } })
+    assert.ok(commands.some(command => command.id === "projection" && command.type === "appendCustomEntry"))
+    await assert.rejects(Promise.resolve(host.executeSessionCommand(first.sessionId, "prompt", { text: "no" }) as any), (error: any) => error?.code === "FORBIDDEN")
+    await host.executeSessionCommand(first.sessionId, "abort")
+    assert.ok(commands.some(command => command.id === "root" && command.type === "abort"))
+    assert.ok(!commands.some(command => command.id === "projection" && command.type === "abort"))
+    const stored = JSON.parse(readFileSync(join(root, ".piui-child-sessions.json"), "utf8")) as Array<{ kind?: string; sourceToolCallId?: string }>
+    assert.equal(stored[0]?.kind, "projection")
+    assert.equal(stored[0]?.sourceToolCallId, "call-1")
+  } finally { host.dispose(); rmSync(root, { recursive: true, force: true }) }
 })
