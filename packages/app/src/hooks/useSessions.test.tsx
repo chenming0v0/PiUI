@@ -101,6 +101,22 @@ describe('useSessions', () => {
     expect(deletePiSessionMock).toHaveBeenCalledWith('/workspace/demo', '/sessions/session-1.jsonl')
   })
 
+  it('returns only root sessions when rootsOnly is enabled', async () => {
+    loadPiSessionsForCwdMock.mockResolvedValue([
+      makeSession('parent'),
+      { ...makeSession('child'), parentSessionPath: '/sessions/parent.jsonl' },
+    ])
+
+    const { result } = renderHook(() => useSessions({ directory: '/workspace/demo', rootsOnly: true }))
+
+    await act(async () => {
+      vi.runAllTimers()
+      await Promise.resolve()
+    })
+
+    expect(result.current.sessions.map(session => session.id)).toEqual(['parent'])
+  })
+
   it('requests sessions with the scoped cwd', async () => {
     loadPiSessionsForCwdMock.mockResolvedValue([makeSession('session-1')])
 

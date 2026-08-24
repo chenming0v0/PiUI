@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionInfo } from '@earendil-works/pi-coding-agent'
-import { filterPiSessionList, linkPiSessionForks, piSessionInfoToUiSession } from './nativeSessionListModel'
+import type { UiSession } from '../types/session'
+import { filterPiSessionList, linkPiSessionForks, piSessionInfoToUiSession, splitPiSessionHierarchy } from './nativeSessionListModel'
 
 describe('Pi session list model', () => {
+  it('keeps top-level recents root-only when a child has a fork parent', () => {
+    const parent = { id: 'parent', title: 'Parent', directory: 'C:\\repo', createdAt: 1, updatedAt: 1 } as UiSession
+    const child = { id: 'child', title: 'Child', directory: 'C:\\repo', createdAt: 2, updatedAt: 2, forkParentId: 'parent' } as UiSession
+
+    const hierarchy = splitPiSessionHierarchy([parent, child])
+
+    expect(hierarchy.roots).toEqual([parent])
+    expect(hierarchy.childrenByParent.get('parent')).toEqual([child])
+  })
+
   it('uses an explicit name as title while preserving Pi metadata', () => {
     expect(piSessionInfoToUiSession({
       id: 's1',
@@ -44,6 +55,16 @@ describe('Pi session list model', () => {
     expect(piSessionInfoToUiSession({ id: 'missing-cwd' } as SessionInfo)).toBeNull()
   })
 
+  it('removes linked children from top-level recents and groups them by parent', () => {
+    const parent = { id: 'parent' } as UiSession
+    const child = { id: 'child', forkParentId: 'parent' } as UiSession
+    const other = { id: 'other' } as UiSession
+
+    const hierarchy = splitPiSessionHierarchy([child, parent, other])
+
+    expect(hierarchy.roots).toEqual([parent, other])
+    expect(hierarchy.childrenByParent.get('parent')).toEqual([child])
+  })
   it('links fork metadata without changing list order', () => {
     const parent = piSessionInfoToUiSession({
       id: 'parent',

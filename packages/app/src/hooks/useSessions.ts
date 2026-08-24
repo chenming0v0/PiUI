@@ -44,7 +44,7 @@ interface UseSessionsResult {
 }
 
 export function useSessions(options: UseSessionsOptions = {}): UseSessionsResult {
-  const { pageSize = 20, initialSearch = '', directory, enabled = true } = options
+  const { pageSize = 20, initialSearch = '', rootsOnly = false, directory, enabled = true } = options
 
   // 标准化 directory 路径 (移除末尾斜杠，统一正斜杠)
   const normalizedDirectory = directory ? directory.replace(/\\/g, '/').replace(/\/$/, '') : undefined
@@ -109,7 +109,8 @@ export function useSessions(options: UseSessionsOptions = {}): UseSessionsResult
           .filter((session): session is UiSession => session !== null)
         const all = linkPiSessionForks(mapped)
         const searchTerm = queryParams.search?.trim().toLowerCase()
-        const matching = filterPiSessionList(all.filter(session => matchesDirectory(session)), searchTerm ?? '')
+        const candidates = rootsOnly ? all.filter(session => !session.forkParentId) : all
+        const matching = filterPiSessionList(candidates.filter(session => matchesDirectory(session)), searchTerm ?? '')
         const data = matching.slice(0, currentLimitRef.current)
 
         // 检查是否是最新的请求
@@ -149,7 +150,7 @@ export function useSessions(options: UseSessionsOptions = {}): UseSessionsResult
         }
       }
     },
-    [matchesDirectory, enabled, normalizedDirectory],
+    [matchesDirectory, enabled, normalizedDirectory, rootsOnly],
   )
 
   useEffect(() => {

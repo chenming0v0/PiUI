@@ -1,13 +1,17 @@
-import { memo, useState, useCallback, useEffect, type RefCallback } from 'react'
+import { memo, useState, useCallback, useEffect, useMemo, useRef, type RefCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ContentBlock } from '../../../../components'
 import { ChevronRightIcon, ExternalLinkIcon, StopIcon } from '../../../../components/Icons'
 import { useDisclosureScrollLock } from '../../../../hooks'
 import { useSessionNavigation } from '../../../../contexts/SessionNavigationContext'
-import { abortPiOperation } from '../../../../pi/controllers/index.js'
+import { abortPiOperation, loadPiSessionData } from '../../../../pi/controllers/index.js'
+import { usePiBranchData, usePiBranchError, usePiBranchLoading } from '../../../../pi/hooks/index.js'
+import { selectPiTimelineItemsCached } from '../../../../pi/selectors/timelineCache.js'
+import { piEventStream } from '../../../../pi/eventStream.js'
 import { useUiDisclosureState } from '../../../../utils/uiDisclosureState'
 import type { ToolRendererProps } from '../types'
 import { MessageExpandPanel, useMessageExpandRender } from '../../messageExpand'
+import type { PiAssistantMessageItem, PiTimelineItem } from '../../../../pi/domain/index.js'
 
 // ============================================
 // Task Tool Renderer (子 agent)
@@ -111,6 +115,11 @@ export const TaskRenderer = memo(function TaskRenderer({ execution, partKey, onF
                 </div>
               )}
 
+              {/* 真实子会话内容：按 task 返回的精确 sessionId 读取 Pi 原生 branch */}
+              {targetSessionId && (
+                <SubSessionView sessionId={targetSessionId} isParentRunning={isRunning} />
+              )}
+
               {/* 完成时的输出 */}
               {isCompleted && resultOutput !== undefined && resultOutput !== '' && (
                 <ContentBlock
@@ -145,6 +154,95 @@ export const TaskRenderer = memo(function TaskRenderer({ execution, partKey, onF
 // ============================================
 // Task Header
 // ============================================
+
+interface SubSessionViewProps {
+  sessionId: string
+  isParentRunning: boolean
+}
+
+export const SubSessionView = memo(function SubSessionView({ sessionId, isParentRunning }: SubSessionViewProps) {
+  const branch = usePiBranchData(sessionId)
+  const branchLoading = usePiBranchLoading(sessionId)
+  const branchError = usePiBranchError(sessionId)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const wasAtBottomRef = useRef(true)
+  const items = useMemo(() => selectPiTimelineItemsCached(sessionId, branch), [sessionId, branch])
+
+  useEffect(() => {
+    if (!branch && !branchLoading) void loadPiSessionData(sessionId).catch(() => undefined)
+  }, [sessionId, branch, branchLoading])
+
+  useEffect(() => {
+    piEventStream.connect(sessionId)
+    return () => piEventStream.disconnect(sessionId)
+  }, [sessionId])
+
+  useEffect(() => {
+    const element = scrollRef.current
+    if (!element || !isParentRunning || !wasAtBottomRef.current) return
+    element.scrollTop = element.scrollHeight
+  }, [items, isParentRunning])
+
+  const handleScroll = useCallback(() => {
+    const element = scrollRef.current
+    if (!element) return
+    wasAtBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+  }, [])
+
+  if (branchError && !branch) {
+    return <div className="text-[length:var(--fs-xs)] text-danger-100/80 py-2">{branchError.message}</div>
+  }
+  if (branchLoading && items.length === 0) {
+    return <div className="text-[length:var(--fs-xs)] text-text-500 italic py-2">Loading child session…</div>
+  }
+  if (items.length === 0) {
+    return <div className="text-[length:var(--fs-xs)] text-text-500 italic py-2">Waiting for child session…</div>
+  }
+
+  return (
+    <div className="rounded-md bg-bg-100/50 border border-border-200/30 overflow-hidden">
+      <div ref={scrollRef} onScroll={handleScroll} className="max-h-[min(30vh,320px)] overflow-y-auto custom-scrollbar px-3 py-2 space-y-2">
+        {items.map(item => <CompactSubSessionItem key={item.renderKey ?? item.entryId} item={item} />)}
+      </div>
+    </div>
+  )
+})
+
+const CompactSubSessionItem = memo(function CompactSubSessionItem({ item }: { item: PiTimelineItem }) {
+  if (item.kind === 'user_message') {
+    const text = item.blocks
+      .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
+      .map(block => block.text)
+      .join('\n')
+      .trim()
+    return text ? <div data-testid="compact-sub-session" className="flex justify-end"><div className="max-w-[85%] rounded-md bg-bg-300 px-2.5 py-1.5 text-[length:var(--fs-xs)] text-text-100 whitespace-pre-wrap break-words">{text}</div></div> : null
+  }
+
+  if (item.kind === 'assistant_message') return <CompactAssistantItem item={item} />
+  if (item.kind === 'bash_execution') return <CompactToolStep label={item.message.command} />
+  if (item.kind === 'bash_execution_group') return <div data-testid="compact-sub-session" className="space-y-1">{item.items.map(bash => <CompactToolStep key={bash.entryId} label={bash.message.command} />)}</div>
+  if (item.kind === 'compaction' || item.kind === 'branch_summary') return <div data-testid="compact-sub-session" className="text-[length:var(--fs-xxs)] text-text-500 italic">{item.summary}</div>
+  return null
+})
+
+const CompactAssistantItem = memo(function CompactAssistantItem({ item }: { item: PiAssistantMessageItem }) {
+  const text = item.blocks
+    .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
+    .map(block => block.text)
+    .join('\n')
+    .trim()
+  const toolCalls = item.blocks.filter((block): block is Extract<typeof block, { type: 'toolCall' }> => block.type === 'toolCall')
+  return (
+    <div data-testid="compact-sub-session" className="space-y-1.5">
+      {toolCalls.length > 0 && <div className="flex flex-wrap gap-1">{toolCalls.map(call => <CompactToolStep key={call.id} label={call.name} />)}</div>}
+      {text && <div className="text-[length:var(--fs-xs)] text-text-200 leading-relaxed whitespace-pre-wrap">{text}</div>}
+    </div>
+  )
+})
+
+function CompactToolStep({ label }: { label: string }) {
+  return <span data-testid="compact-sub-session" className="inline-flex rounded-xs bg-bg-200 px-1.5 py-0.5 text-[length:var(--fs-xxs)] font-mono text-text-400">{label}</span>
+}
 
 interface TaskHeaderProps {
   agentType: string

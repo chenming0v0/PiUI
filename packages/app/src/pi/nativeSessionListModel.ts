@@ -33,6 +33,26 @@ export function filterPiSessionList(sessions: UiSession[], search: string): UiSe
   )
 }
 
+export function splitPiSessionHierarchy(sessions: UiSession[]): {
+  roots: UiSession[]
+  childrenByParent: Map<string, UiSession[]>
+} {
+  const childrenByParent = new Map<string, UiSession[]>()
+  const childIds = new Set<string>()
+
+  for (const session of sessions) {
+    if (!session.forkParentId) continue
+    const children = childrenByParent.get(session.forkParentId) ?? []
+    children.push(session)
+    childrenByParent.set(session.forkParentId, children)
+    childIds.add(session.id)
+  }
+
+  return {
+    roots: sessions.filter(session => !childIds.has(session.id)),
+    childrenByParent,
+  }
+}
 export function linkPiSessionForks(sessions: UiSession[]): UiSession[] {
   const sessionByPath = new Map<string, UiSession>()
   for (const session of sessions) {

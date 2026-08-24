@@ -724,6 +724,7 @@ function PinnedFolderSection({
                     selectedSessionId={selectedSessionId}
                     fetchAll={expandedChildSessionIds?.has(session.id)}
                     children={inlineChildSessions?.get(session.id)}
+                    childrenByParent={inlineChildSessions}
                     onSelect={onSelectChildSession}
                     isEditMode={isEditMode}
                     selectedSessionIds={selectedSessionIds}
@@ -864,6 +865,7 @@ function FolderRecentSection({
   const { sessions, isLoading, isLoadingMore, hasMore, loadMore, patchLocalSession, removeLocalSession } = useSessions({
     directory: project.path,
     pageSize: DIRECTORY_PAGE_SIZE,
+    rootsOnly: true,
     enabled: hasActivated && !hasWorkspaceTree,
   })
   const pinnedEntries = useSyncExternalStore(
@@ -1101,6 +1103,7 @@ function FolderRecentSection({
                             selectedSessionId={selectedSessionId}
                             fetchAll={expandedChildSessionIds?.has(session.id)}
                             children={inlineChildSessions?.get(session.id)}
+                            childrenByParent={inlineChildSessions}
                             onSelect={onSelectChildSession}
                             isEditMode={isEditMode}
                             selectedSessionIds={selectedSessionIds}

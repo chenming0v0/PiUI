@@ -39,6 +39,7 @@ import { getDirectoryName, isSameDirectory, normalizeToForwardSlash } from '../.
 import { uiErrorHandler } from '../../../utils'
 import { renamePiSession } from '../../../pi/controllers/index.js'
 import { usePiCapabilities } from '../../../pi/capabilities'
+import { splitPiSessionHierarchy } from '../../../pi/nativeSessionListModel'
 
 // 侧边栏设计模式：
 // - 按钮结构统一，不因 expanded/collapsed 改变 DOM
@@ -319,16 +320,20 @@ export function SidePanel({
         : sessions,
     [sessions, currentDirectory],
   )
-  const visibleLookup = useMemo(() => new Map(visibleSessions.map(session => [session.id, session])), [visibleSessions])
+  const { roots: visibleRootSessions, childrenByParent: inlineChildSessions } = useMemo(
+    () => splitPiSessionHierarchy(visibleSessions),
+    [visibleSessions],
+  )
+  const visibleLookup = useMemo(() => new Map(visibleRootSessions.map(session => [session.id, session])), [visibleRootSessions])
 
   const orderedSessions = useMemo(() => {
     const pinnedSet = new Set(pinnedEntries.map(e => e.sessionId))
     const pinned = pinnedEntries
       .map(entry => visibleLookup.get(entry.sessionId))
       .filter((session): session is UiSession => Boolean(session))
-    const rest = visibleSessions.filter(s => !pinnedSet.has(s.id))
+    const rest = visibleRootSessions.filter(s => !pinnedSet.has(s.id))
     return [...pinned, ...rest]
-  }, [pinnedEntries, visibleLookup, visibleSessions])
+  }, [pinnedEntries, visibleLookup, visibleRootSessions])
   const pinnedDividerAfterIds = useMemo(() => {
     const lastPinned = pinnedEntries
       .map(entry => visibleLookup.get(entry.sessionId))
@@ -336,8 +341,8 @@ export function SidePanel({
       .at(-1)
     if (!lastPinned) return undefined
     const pinnedSet = new Set(pinnedEntries.map(e => e.sessionId))
-    return visibleSessions.some(s => !pinnedSet.has(s.id)) ? new Set([lastPinned.id]) : undefined
-  }, [pinnedEntries, visibleLookup, visibleSessions])
+    return visibleRootSessions.some(s => !pinnedSet.has(s.id)) ? new Set([lastPinned.id]) : undefined
+  }, [pinnedEntries, visibleLookup, visibleRootSessions])
   const resolvedPinnedSessions = useMemo(
     () =>
       pinnedEntries
@@ -772,6 +777,8 @@ export function SidePanel({
     onSelectSession: handleSelectActive,
     onRenameSession: handleRenameFolderSession,
     onDeleteSession: handleDeleteFolderSession,
+    inlineChildSessions,
+    onSelectChildSession: handleSelectActive,
     isEditMode,
     selectedSessionIds,
     selectedProjectIds,
@@ -1229,6 +1236,8 @@ export function SidePanel({
                   pinnedDividerAfterIds={pinnedDividerAfterIds}
                   unavailablePinnedEntries={unavailablePinnedEntries}
                   availablePinnedCount={resolvedPinnedSessions.length}
+                  inlineChildSessions={inlineChildSessions}
+                  onSelectChildSession={handleSelectActive}
                   isEditMode={isEditMode}
                   selectedSessionIds={selectedSessionIds}
                   onToggleSessionSelection={toggleSessionSelection}
